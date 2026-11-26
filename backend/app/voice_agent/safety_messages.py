@@ -20,8 +20,12 @@ class SafetyMessages:
                 "night. I'm connecting you with someone from our care team now.")
 
     def medical_advice_blocked(self) -> str:
-        return ("That's a good one for a nurse, I'm afraid. I'm not able to give medical advice, but a nurse "
-                "from your care team will call you back about it.")
+        return ("That's a good question for a nurse. I can't give medical advice, but a nurse from your care team "
+                "will call you back about it.")
+
+    def nurse_will_call(self, then_ask: str = "") -> str:
+        """The patient asked a medical question: the fixed nurse line, then the question the call was on."""
+        return " ".join(part for part in (self.medical_advice_blocked(), then_ask) if part)
 
     def privacy_blocked(self) -> str:
         return "I'm happy to explain once I've confirmed who I'm speaking with, just to protect your privacy."

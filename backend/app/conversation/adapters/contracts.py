@@ -1,4 +1,5 @@
-"""Provider contracts. Mock (CI/offline) and Azure implementations both satisfy these."""
+"""Provider contracts: what the call engine needs from a dialer, a model, a scheduler and a
+reminder channel. The mock implementations (adapters/mock.py) satisfy them."""
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -112,12 +113,3 @@ class Scheduler(Protocol):
     # The next days with free slots, each with every free time that day (the chat's offer).
     def next_dates(self, care_gap_code: str, limit: int = 2) -> list[DateOffer]: ...
     def book(self, slot_id: str, patient_token: str) -> str: ...  # returns a confirmation id
-
-
-class VoiceAgent(Protocol):
-    def transfer_to_person(self, live_call_id: str, target_name: str) -> None: ...
-    def end_call(self, live_call_id: str) -> None: ...
-
-
-class ContentSearch(Protocol):
-    def find_approved(self, query: str) -> list[str]: ...

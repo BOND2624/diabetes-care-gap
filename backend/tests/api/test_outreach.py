@@ -12,19 +12,19 @@ Headers = dict[str, str]
 
 
 @pytest.fixture
-def attempt(client: TestClient, db: Session, coordinator_headers: Headers) -> dict[str, str]:
+def attempt(client: TestClient, db: Session, admin_headers: Headers) -> dict[str, str]:
     """A connected call for one patient, with an open conversation."""
     patient = add_patient(db)
     gap = add_gap(db, patient)
-    campaign_id = create_campaign_via_api(client, coordinator_headers)
+    campaign_id = create_campaign_via_api(client, admin_headers)
     member = add_member(db, campaign_id, patient)
     attempt_id = client.post(
         f"{API}/outreach-attempts",
         json={"campaign_member_id": member.campaign_member_id},
-        headers=coordinator_headers,
+        headers=admin_headers,
     ).json()["attempt_id"]
     conversation_id = client.post(
-        f"{API}/conversations", json={"attempt_id": attempt_id}, headers=coordinator_headers
+        f"{API}/conversations", json={"attempt_id": attempt_id}, headers=admin_headers
     ).json()["conversation_id"]
     return {
         "attempt_id": attempt_id,
@@ -45,37 +45,37 @@ def post_outcomes(
 
 
 def test_verify_wrong_details_fails_without_saying_which(
-    client: TestClient, attempt: dict[str, str], coordinator_headers: Headers
+    client: TestClient, attempt: dict[str, str], admin_headers: Headers
 ) -> None:
     response = client.post(
         f"{API}/conversations/{attempt['conversation_id']}/verify",
         json={"date_of_birth": "1960-05-17", "zip_code": "99999"},
-        headers=coordinator_headers,
+        headers=admin_headers,
     )
     assert response.json() == {"verified": False}
 
 
 def test_verify_correct_details_sets_timestamp(
-    client: TestClient, attempt: dict[str, str], coordinator_headers: Headers
+    client: TestClient, attempt: dict[str, str], admin_headers: Headers
 ) -> None:
     client.post(
         f"{API}/conversations/{attempt['conversation_id']}/verify",
         json={"date_of_birth": "1960-05-17", "zip_code": "10001"},
-        headers=coordinator_headers,
+        headers=admin_headers,
     )
     detail = client.get(
-        f"{API}/conversations/{attempt['conversation_id']}", headers=coordinator_headers
+        f"{API}/conversations/{attempt['conversation_id']}", headers=admin_headers
     ).json()
     assert detail["verification_passed_at"] is not None
 
 
 def test_turn_redacts_patient_words_before_saving(
-    client: TestClient, attempt: dict[str, str], coordinator_headers: Headers
+    client: TestClient, attempt: dict[str, str], admin_headers: Headers
 ) -> None:
     response = client.post(
         f"{API}/conversations/{attempt['conversation_id']}/turns",
         json={"patient_utterance": "born 05/17/1960, call 212-555-0199 or a@b.com"},
-        headers=coordinator_headers,
+        headers=admin_headers,
     )
     saved = response.json()["patient_utterance"]
     assert "1960" not in saved and "0199" not in saved and "a@b.com" not in saved
@@ -93,14 +93,14 @@ def test_turn_with_safety_flag_creates_worklist_item(
     client: TestClient,
     db: Session,
     attempt: dict[str, str],
-    coordinator_headers: Headers,
+    admin_headers: Headers,
     flag: str,
     reason: str,
 ) -> None:
     client.post(
         f"{API}/conversations/{attempt['conversation_id']}/turns",
         json={"patient_utterance": "help", "safety_flag": flag},
-        headers=coordinator_headers,
+        headers=admin_headers,
     )
     item = db.scalars(select(WorklistItem)).one()
     assert item.reason == reason
@@ -109,22 +109,22 @@ def test_turn_with_safety_flag_creates_worklist_item(
 
 
 def test_second_concern_in_one_call_joins_the_same_item(
-    client: TestClient, db: Session, attempt: dict[str, str], coordinator_headers: Headers
+    client: TestClient, db: Session, attempt: dict[str, str], admin_headers: Headers
 ) -> None:
     url = f"{API}/conversations/{attempt['conversation_id']}/turns"
     for flag in ("clinical", "emergency", "emergency"):
         body = {"patient_utterance": "help", "safety_flag": flag}
-        client.post(url, json=body, headers=coordinator_headers)
+        client.post(url, json=body, headers=admin_headers)
     item = db.scalars(select(WorklistItem)).one()
     assert item.reason == "Clinical question; Safety concern"
 
 
 def test_one_call_stores_several_outcomes_and_one_headline(
-    client: TestClient, attempt: dict[str, str], coordinator_headers: Headers
+    client: TestClient, attempt: dict[str, str], admin_headers: Headers
 ) -> None:
     response = post_outcomes(
         client,
-        coordinator_headers,
+        admin_headers,
         attempt["attempt_id"],
         [
             {"outcome_code": "GAP_APPT_PENDING", "care_gap_id": attempt["care_gap_id"]},
@@ -142,11 +142,11 @@ def test_one_call_stores_several_outcomes_and_one_headline(
 
 
 def test_escalation_outcome_creates_item_with_its_label(
-    client: TestClient, db: Session, attempt: dict[str, str], coordinator_headers: Headers
+    client: TestClient, db: Session, attempt: dict[str, str], admin_headers: Headers
 ) -> None:
     post_outcomes(
         client,
-        coordinator_headers,
+        admin_headers,
         attempt["attempt_id"],
         [{"outcome_code": "ESCALATE_NURSE"}],
     )
@@ -163,20 +163,20 @@ def test_escalation_outcome_creates_item_with_its_label(
 def test_invalid_outcome_rejected(
     client: TestClient,
     attempt: dict[str, str],
-    coordinator_headers: Headers,
+    admin_headers: Headers,
     outcome: dict[str, object],
     error: str,
 ) -> None:
-    response = post_outcomes(client, coordinator_headers, attempt["attempt_id"], [outcome])
+    response = post_outcomes(client, admin_headers, attempt["attempt_id"], [outcome])
     assert response.json()["error"] == error
 
 
 def test_barrier_needs_stated_summary(
-    client: TestClient, attempt: dict[str, str], coordinator_headers: Headers
+    client: TestClient, attempt: dict[str, str], admin_headers: Headers
 ) -> None:
     response = post_outcomes(
         client,
-        coordinator_headers,
+        admin_headers,
         attempt["attempt_id"],
         [{"outcome_code": "BARRIER_COST", "care_gap_id": attempt["care_gap_id"]}],
     )
@@ -184,11 +184,11 @@ def test_barrier_needs_stated_summary(
 
 
 def test_two_primaries_in_one_request_rejected(
-    client: TestClient, attempt: dict[str, str], coordinator_headers: Headers
+    client: TestClient, attempt: dict[str, str], admin_headers: Headers
 ) -> None:
     response = post_outcomes(
         client,
-        coordinator_headers,
+        admin_headers,
         attempt["attempt_id"],
         [
             {"outcome_code": "APPT_BOOKED", "is_primary": True},
@@ -199,11 +199,11 @@ def test_two_primaries_in_one_request_rejected(
 
 
 def test_setting_new_primary_clears_the_old_one(
-    client: TestClient, db: Session, attempt: dict[str, str], coordinator_headers: Headers
+    client: TestClient, db: Session, attempt: dict[str, str], admin_headers: Headers
 ) -> None:
     rows = post_outcomes(
         client,
-        coordinator_headers,
+        admin_headers,
         attempt["attempt_id"],
         [
             {"outcome_code": "APPT_BOOKED", "is_primary": True},
@@ -213,7 +213,7 @@ def test_setting_new_primary_clears_the_old_one(
     response = client.patch(
         f"{API}/call-outcomes/{rows[1]['call_outcome_id']}",
         json={"is_primary": True},
-        headers=coordinator_headers,
+        headers=admin_headers,
     )
     assert response.status_code == 200
     db.expire_all()
@@ -230,41 +230,41 @@ def test_database_rejects_second_primary(db: Session, attempt: dict[str, str]) -
 
 
 def test_close_without_primary_rejected(
-    client: TestClient, attempt: dict[str, str], coordinator_headers: Headers
+    client: TestClient, attempt: dict[str, str], admin_headers: Headers
 ) -> None:
     response = client.patch(
         f"{API}/conversations/{attempt['conversation_id']}/close",
         json={"outcome_status": "completed", "summary": "s", "next_action": "n"},
-        headers=coordinator_headers,
+        headers=admin_headers,
     )
     assert response.json()["error"] == "no_primary_outcome"
 
 
 def test_close_updates_attempt_and_member(
-    client: TestClient, attempt: dict[str, str], coordinator_headers: Headers
+    client: TestClient, attempt: dict[str, str], admin_headers: Headers
 ) -> None:
     post_outcomes(
         client,
-        coordinator_headers,
+        admin_headers,
         attempt["attempt_id"],
         [{"outcome_code": "DECLINED", "is_primary": True}],
     )
     client.patch(
         f"{API}/conversations/{attempt['conversation_id']}/close",
         json={"outcome_status": "refused", "summary": "s", "next_action": "n"},
-        headers=coordinator_headers,
+        headers=admin_headers,
     )
-    history = client.get(f"{API}/outreach-attempts", headers=coordinator_headers).json()
+    history = client.get(f"{API}/outreach-attempts", headers=admin_headers).json()
     assert history["items"][0]["outcome_status"] == "refused"
     assert history["items"][0]["primary_outcome_code"] == "DECLINED"
 
 
 def test_do_not_call_outcome_withdraws_consent(
-    client: TestClient, db: Session, attempt: dict[str, str], coordinator_headers: Headers
+    client: TestClient, db: Session, attempt: dict[str, str], admin_headers: Headers
 ) -> None:
     post_outcomes(
         client,
-        coordinator_headers,
+        admin_headers,
         attempt["attempt_id"],
         [{"outcome_code": "DNC", "is_primary": True}],
     )

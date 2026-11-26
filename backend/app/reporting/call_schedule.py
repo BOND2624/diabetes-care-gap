@@ -281,7 +281,6 @@ def call_schedule(
     now: datetime,
     live_members: set[str],
     campaign_id: str | None = None,
-    status: CallStatus | None = None,
 ) -> list[CallScheduleRow]:
     """Every call in the days from `from_day` to `to_day` (inclusive, server local days), soonest
     first: callbacks, calls placed and the next planned runs."""
@@ -296,8 +295,6 @@ def call_schedule(
     for call in sorted(calls, key=lambda c: (c.scheduled_at, c.campaign_member_id)):
         member = context.get(call.campaign_member_id)
         if campaign_id is not None and (member is None or member.campaign_id != campaign_id):
-            continue
-        if status is not None and call.status is not status:
             continue
         rows.append(
             CallScheduleRow(

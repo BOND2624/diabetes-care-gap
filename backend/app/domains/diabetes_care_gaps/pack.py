@@ -2,7 +2,6 @@
 
 from app.domains.diabetes_care_gaps.questionnaire.questions import QUESTION_KEYS
 from app.domains.diabetes_care_gaps.rules.campaign_rules import RULES
-from app.domains.diabetes_care_gaps.rules.safety_phrases import SAFETY_PHRASES
 from app.domains.diabetes_care_gaps.scripts.approved_text import GAP_PLAIN_WORDS, SCRIPTS
 from app.domains.diabetes_care_gaps.seed.care_gaps import (
     CARE_GAP_SERVICES,
@@ -24,7 +23,6 @@ PACK = DomainPack(
     scripts=SCRIPTS,
     gap_plain_words=GAP_PLAIN_WORDS,
     question_keys=QUESTION_KEYS,
-    safety_phrases=SAFETY_PHRASES,
     synthetic_patients=build_synthetic_patients,
     synthetic_slots=build_synthetic_slots,
     simulated_calls=SIMULATED_CALLS,

@@ -16,8 +16,14 @@ from app.access.audit import log_audit
 from app.conversation.adapters.contracts import ReminderFailed, ReminderSender
 from app.conversation.adapters.database_scheduler import spoken_slot
 from app.core.database import as_utc, stamp, utc_now
-from app.outreach.enums import AppointmentStatus, ContactPreference
-from app.outreach.models import Appointment, AppointmentSlot, CampaignMember, Patient
+from app.outreach.enums import AppointmentStatus, CareGapStatus, ContactPreference
+from app.outreach.models import (
+    Appointment,
+    AppointmentSlot,
+    CampaignMember,
+    Patient,
+    PatientCareGap,
+)
 from app.outreach.pack import DomainPack
 
 LANGUAGE = "en"  # reminders, like calls, are in English only
@@ -53,7 +59,12 @@ def send_due_reminders(
         member = db.get(CampaignMember, appointment.campaign_member_id)
         patient = db.get(Patient, member.patient_id) if member else None
         slot = db.get(AppointmentSlot, appointment.slot_id)
-        if patient is None or slot is None or not patient.voice_consent:
+        gap = db.get(PatientCareGap, appointment.care_gap_id)
+        # Reminder gates (scenarios 27-31): only BOOKED visits are due, so completed, cancelled
+        # and moved ones never are; a care gap already closed (or missing: nothing to check it
+        # against) gets none.
+        if (patient is None or slot is None or not patient.voice_consent
+                or gap is None or gap.status is CareGapStatus.CLOSED):
             counts["reminders_not_sent"] += 1
             continue
         message = pack.scripts[LANGUAGE]["appointment_reminder"].format(

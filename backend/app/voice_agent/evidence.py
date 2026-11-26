@@ -110,6 +110,19 @@ class Evidence:
         return ""
 
 
+def pending_question(transcript: list[TranscriptEntry]) -> str:
+    """The question the agent was waiting on when the patient's latest line came in (a sentence ending in '?'),
+    so the code can step in about something else and then ask it again. '' if there was none."""
+    seen_patient = False
+    for entry in reversed(transcript):
+        if entry.speaker == Speaker.PATIENT:
+            seen_patient = True
+        elif entry.speaker == Speaker.AGENT and seen_patient:
+            question = _last_question(entry.text)
+            return question if question.endswith("?") else ""
+    return ""
+
+
 def _last_question(text: str) -> str:
     sentences = [part for part in re.split(r"(?<=[.!?])\s+", (text or "").strip()) if part]
     questions = [sentence for sentence in sentences if sentence.endswith("?")]

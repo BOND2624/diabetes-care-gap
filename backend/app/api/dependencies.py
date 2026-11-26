@@ -10,12 +10,9 @@ from app.access.identity import Principal
 from app.access.roles import (
     admin_only,
     any_signed_in_user,
-    campaign_planner,
     coordinator_or_admin,
     get_principal,
     require_permission,
-    worklist_supervisor,
-    worklist_worker,
 )
 from app.core.database import DbDependency
 
@@ -24,9 +21,6 @@ SignedInUser = Annotated[Principal, Depends(get_principal)]
 AnyRole = Annotated[Principal, Depends(any_signed_in_user)]
 CoordinatorOrAdmin = Annotated[Principal, Depends(coordinator_or_admin)]
 AdminOnly = Annotated[Principal, Depends(admin_only)]
-CampaignPlanner = Annotated[Principal, Depends(campaign_planner)]
-WorklistSupervisor = Annotated[Principal, Depends(worklist_supervisor)]
-WorklistWorker = Annotated[Principal, Depends(worklist_worker)]
 
 
 def _allowed(*permissions: str) -> object:

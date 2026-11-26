@@ -222,7 +222,7 @@ def test_outside_calling_window_is_not_called(
     assert result == {"queued": 0, "skipped": {"outside_calling_window": 1}}
 
 
-def test_run_batch_endpoint_drains_queue_in_mock_mode(
+def test_run_batch_endpoint_makes_the_queued_calls(
     client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
 ) -> None:
     add_slot(db)
@@ -324,13 +324,13 @@ def test_call_that_ends_before_a_decision_is_saved_as_dropped(
 
 
 def test_second_conversation_for_one_attempt_is_refused(
-    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
+    client: TestClient, db: Session, admin_headers: Headers, running: dict[str, object]
 ) -> None:
     attempt = calls.create_attempt(db, None, running["member"].campaign_member_id)
     db.commit()
     body = {"attempt_id": attempt.attempt_id}
-    first = client.post(f"{API}/conversations", json=body, headers=coordinator_headers)
-    second = client.post(f"{API}/conversations", json=body, headers=coordinator_headers)
+    first = client.post(f"{API}/conversations", json=body, headers=admin_headers)
+    second = client.post(f"{API}/conversations", json=body, headers=admin_headers)
     assert first.status_code == 201
     assert second.status_code == 409
     assert second.json()["error"] == "conversation_exists"

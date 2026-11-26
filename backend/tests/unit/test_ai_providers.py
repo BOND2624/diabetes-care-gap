@@ -1,52 +1,17 @@
 import pytest
-from pydantic import ValidationError
 
 from app.ai import providers
-from app.ai.azure_openai import AzureOpenAIModelClient
-from app.ai.azure_search import AzureContentSearch
 from app.ai.extraction_schemas import BARRIER, EXTRACTION_SCHEMAS, INTENT, SELECTION
-from app.ai.foundry_telephony import FoundryTelephonyDialer
-from app.ai.foundry_voice_agent import FoundryVoiceAgent
 from app.ai.prompts import build_extraction_prompt
 from app.conversation.adapters.contracts import TokenUsage, estimate_tokens
-from app.conversation.adapters.mock import MockDialer, MockModelClient, MockVoiceAgent
-from app.core.config import REQUIRED_FOR_AZURE, Settings
+from app.conversation.adapters.mock import MockDialer, MockModelClient, MockReminderSender
 from app.outreach.outcome_catalog import OUTCOME_CODES
 
 
-def azure_settings() -> Settings:
-    values = {name: "configured" for name in REQUIRED_FOR_AZURE}
-    return Settings(_env_file=None, provider_mode="azure", **values)
-
-
-def test_settings_mock_mode_needs_no_azure_values() -> None:
-    assert Settings(_env_file=None, provider_mode="mock").provider_mode == "mock"
-
-
-def test_settings_azure_mode_without_values_names_what_is_missing() -> None:
-    with pytest.raises(ValidationError, match="FOUNDRY_PROJECT_ENDPOINT"):
-        Settings(_env_file=None, provider_mode="azure")
-
-
-def test_settings_azure_mode_with_all_values_loads() -> None:
-    assert azure_settings().provider_mode == "azure"
-
-
-def test_providers_mock_mode_returns_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
-    mock_settings = Settings(_env_file=None, provider_mode="mock")
-    monkeypatch.setattr(providers, "get_settings", lambda: mock_settings)
+def test_providers_are_the_offline_mocks() -> None:
     assert isinstance(providers.get_model_client(), MockModelClient)
     assert isinstance(providers.get_dialer(), MockDialer)
-    assert isinstance(providers.get_voice_agent(), MockVoiceAgent)
-
-
-def test_providers_azure_mode_returns_azure(monkeypatch: pytest.MonkeyPatch) -> None:
-    settings = azure_settings()
-    monkeypatch.setattr(providers, "get_settings", lambda: settings)
-    assert isinstance(providers.get_model_client(), AzureOpenAIModelClient)
-    assert isinstance(providers.get_dialer(), FoundryTelephonyDialer)
-    assert isinstance(providers.get_voice_agent(), FoundryVoiceAgent)
-    assert isinstance(providers.get_content_search(), AzureContentSearch)
+    assert isinstance(providers.get_reminder_sender(), MockReminderSender)
 
 
 @pytest.mark.parametrize("schema_name", list(EXTRACTION_SCHEMAS))
@@ -87,21 +52,6 @@ def test_mock_counts_tokens_per_request_and_marks_them_estimated() -> None:
     assert client.usage.estimated is True
 
 
-def test_azure_client_adds_the_usage_the_service_reports() -> None:
-    client = AzureOpenAIModelClient(azure_settings())
-    client.record_usage({"prompt_tokens": 120, "completion_tokens": 7, "total_tokens": 127})
-    client.record_usage({"prompt_tokens": 95, "completion_tokens": 5})
-    assert client.usage == TokenUsage(
-        prompt_tokens=215, completion_tokens=12, requests=2, estimated=False
-    )
-
-
-def test_a_response_without_usage_counts_the_request_but_invents_no_tokens() -> None:
-    client = AzureOpenAIModelClient(azure_settings())
-    client.record_usage(None)
-    assert client.usage == TokenUsage(requests=1)
-
-
 def test_one_estimated_request_marks_the_whole_call_estimated() -> None:
     usage = TokenUsage()
     usage.add(100, 5)
@@ -114,13 +64,3 @@ def test_every_barrier_answer_has_an_outcome_code() -> None:
     codes = {code for code, *_ in OUTCOME_CODES}
     answers = set(EXTRACTION_SCHEMAS[BARRIER]["barrier"]) - {"none"}
     assert {f"BARRIER_{answer.upper()}" for answer in answers} <= codes
-
-
-def test_azure_mode_no_longer_needs_speech_or_communication_values() -> None:
-    assert not [name for name in REQUIRED_FOR_AZURE if "speech" in name or "communication" in name]
-
-
-def test_mock_voice_agent_records_a_transfer() -> None:
-    voice_agent = MockVoiceAgent()
-    voice_agent.transfer_to_person("call-1", "nurse")
-    assert voice_agent.transfers == [("call-1", "nurse")]

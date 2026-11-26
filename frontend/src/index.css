@@ -812,12 +812,6 @@ span.agent-hour { display: inline-flex; flex-direction: row; font-weight: 600; }
 
 .chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
 .chart-grid .card { margin-bottom: 0; }
-.bar-list { list-style: none; margin: 0; padding: 0; }
-.bar-list li { display: grid; grid-template-columns: minmax(120px, 1fr) 1fr auto; align-items: center; gap: 0.75rem; padding: 0.35rem 0; font-size: 0.875rem; }
-.bar-label { overflow-wrap: anywhere; color: var(--slate-700); }
-.bar-track { background: var(--slate-100); border-radius: var(--radius-pill); height: 0.55rem; overflow: hidden; }
-.bar-fill { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--blue-600), var(--teal-600)); transition: width 600ms var(--ease); }
-.bar-count { font-variant-numeric: tabular-nums; min-width: 2.5rem; text-align: right; font-weight: 650; color: var(--slate-900); }
 
 .chart-card { position: relative; overflow: hidden; }
 /* The screen-reader table cannot shrink below its content; anchor it inside the card so it never widens the page. */
@@ -974,7 +968,6 @@ section[aria-label="Campaign members"] > h2 { font-size: 1.15rem; margin-top: 0.
   .user-icon-text, .user-icon > .icon { display: none; }
   .user-icon { padding: 0; }
   th, td { padding: 0.7rem 0.75rem; }
-  .bar-list li { grid-template-columns: minmax(90px, 1fr) 1fr auto; }
   .record-avatar { width: 2.75rem; height: 2.75rem; }
   .check-toolbar { width: 100%; }
   .table-footer { justify-content: center; }

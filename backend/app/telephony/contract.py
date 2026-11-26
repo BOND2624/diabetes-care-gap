@@ -101,10 +101,6 @@ class TelephonyError(Exception):
     """The provider could not place or handle a call."""
 
 
-class UnknownCallError(LookupError):
-    """Raised by a CallEventHandler when an event arrives for a call id it doesn't know."""
-
-
 class CallEventHandler(Protocol):
     """What a provider calls back into. Implemented by `OutreachService`."""
 

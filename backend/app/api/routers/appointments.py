@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from datetime import date, timedelta
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Query
@@ -8,17 +8,11 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import AdminOnly, CanManageAppointments, CanViewAppointments, DbSession
 from app.api.schemas.appointments import (
-    AgentCalendarOut,
-    AgentCallbackOut,
-    AgentDayOut,
     AgentDayScheduleOut,
-    AgentHourOut,
     AgentSlotOut,
     AppointmentCreate,
     AppointmentOut,
     AppointmentUpdate,
-    DateAvailabilityOut,
-    NextDatesOut,
     ScheduledCallOut,
     SlotCreate,
     SlotOut,
@@ -28,83 +22,15 @@ from app.core.database import utc_now
 from app.core.errors import ApiError
 from app.outreach import appointments
 from app.outreach.agent_calendar import CALL_SLOT_MINUTES
-from app.outreach.agent_calendar import week as calendar_week
 from app.outreach.appointments import BookingRequest
 from app.outreach.enums import AppointmentStatus, SlotStatus
-from app.outreach.models import Appointment, AppointmentSlot, PatientCareGap, WorklistItem
+from app.outreach.models import Appointment, AppointmentSlot, PatientCareGap
 from app.outreach.pack import load_pack
-from app.reporting.call_schedule import CallScheduleRow, CallStatus, agent_day, call_schedule
+from app.reporting.call_schedule import CallScheduleRow, agent_day
 from app.reporting.context import member_context
 from app.reporting.scheduling import free_slots, planned_capacity
 
 router = APIRouter(tags=["appointments"])
-
-
-@router.get("/agent-calendar")
-def agent_calendar(
-    db: DbSession, _: CanViewAppointments, week_start: date | None = None
-) -> AgentCalendarOut:
-    """The voice agent's calling hours for the week (Monday to Friday): per hour, the calls it
-    placed and the callbacks booked, against the hourly limit from Settings."""
-    day = week_start or utc_now().astimezone().date()
-    monday = day - timedelta(days=day.weekday())
-    cap, hours, days = calendar_week(db, monday)
-    items = [item for d in days for h in d.hours for item in h.callbacks]
-    context = member_context(db, (item.campaign_member_id for item in items))
-
-    def callback_out(item: WorklistItem) -> AgentCallbackOut:
-        member = context.get(item.campaign_member_id)
-        return AgentCallbackOut(
-            worklist_item_id=item.worklist_item_id,
-            patient_id=member.patient_id if member else None,
-            patient_name=member.patient_name if member else None,
-            reason=item.reason,
-            callback_at=item.callback_at,
-        )
-
-    return AgentCalendarOut(
-        calls_per_hour=cap,
-        hours=hours,
-        days=[
-            AgentDayOut(
-                day=d.day,
-                hours=[
-                    AgentHourOut(
-                        hour=h.hour,
-                        calls=h.calls,
-                        callbacks=[callback_out(item) for item in h.callbacks],
-                        used=h.used,
-                        free=max(0, cap - h.used),
-                    )
-                    for h in d.hours
-                ],
-            )
-            for d in days
-        ],
-    )
-
-
-@router.get("/call-schedule")
-def get_call_schedule(
-    db: DbSession,
-    _: CanViewAppointments,
-    from_date: date | None = None,
-    to_date: date | None = None,
-    campaign_id: str | None = None,
-    status: CallStatus | None = None,
-) -> list[ScheduledCallOut]:
-    """When the voice agent's calls happen (by default today and the next 6 days): callbacks
-    with their times, calls placed, and the next planned outreach run for each patient, with the
-    call type and its status. Not the appointment calendar (that is when the patient visits)."""
-    today = utc_now().astimezone().date()
-    start = from_date or today
-    end = to_date or start + timedelta(days=6)
-    if end < start:
-        raise ApiError(422, "invalid_dates", "The end date is before the start date")
-    if (end - start).days > 62:
-        raise ApiError(422, "range_too_long", "Choose at most two months")
-    rows = call_schedule(db, start, end, utc_now(), _live_members(), campaign_id, status)
-    return [_scheduled(row) for row in rows]
 
 
 @router.get("/call-schedule/day")
@@ -216,27 +142,6 @@ def _service_for(db: Session, care_gap_code: str) -> str:
     if service is None:
         raise ApiError(422, "unknown_care_gap", "This care-gap code does not exist")
     return service
-
-
-@router.get("/appointment-slots/next-dates")
-def next_available_dates(
-    db: DbSession,
-    _: CanViewAppointments,
-    care_gap_code: str,
-    from_date: date | None = None,
-    to_date: date | None = None,
-    limit: Annotated[int, Query(ge=1, le=14)] = 2,
-) -> NextDatesOut:
-    """The next days (2 by default) that still have a free slot for this care gap, from
-    tomorrow, each with how many slots are free: what the chat offers first. Then
-    GET /appointment-slots?care_gap_code=..&date=..&status=available lists that day's times."""
-    found = appointments.available_dates(
-        db, _service_for(db, care_gap_code), from_date, to_date, limit
-    )
-    return NextDatesOut(
-        care_gap_code=care_gap_code,
-        dates=[DateAvailabilityOut(date=day.day, available_slot_count=day.count) for day in found],
-    )
 
 
 @router.get("/appointment-slots")

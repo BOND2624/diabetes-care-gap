@@ -65,11 +65,6 @@ class UserPermissionsUpdate(BaseModel):
     permissions: list[str] | None
 
 
-class RoleOption(BaseModel):
-    value: AppRole
-    label: str
-
-
 class UserInvite(BaseModel):
     email: EmailStr
     username: str = Field(min_length=1, max_length=200)  # stored in app_users.full_name
@@ -99,10 +94,6 @@ class UserUpdate(BaseModel):
 
 class SettingOut(OrmModel):
     setting_key: str
-    setting_value: str
-
-
-class SettingUpdate(BaseModel):
     setting_value: str
 
 

@@ -68,8 +68,30 @@ _ENGLISH = {
     "hear from us about this again. Goodbye.",
     "opt_out_ok": "Of course. I've taken you off our call list, so you won't get any more calls "
     "about this. Goodbye.",
-    "wrong_person": "Oh, sorry to bother you. Have a good day. Goodbye.",
-    "third_party": "Okay, thank you. We'll try again another time. Goodbye.",
+    # The greeting: the same fixed lines as the realtime agent (app/voice_agent/greeting_gate.py).
+    "wrong_person": "Oh, I'm sorry to bother you. Have a good day. Goodbye.",
+    "third_party": "Okay, no problem. We'll try again another time. Thanks, goodbye.",
+    "busy_ask_time": "No problem at all. When would be a better time to call you?",
+    "busy_goodbye": "No worries, we'll try you again another time. Bye for now.",
+    # Same lines as the realtime agent (app/voice_agent/call_conduct.py).
+    "identity_explain": "I understand. I only use it to make sure I'm speaking with the right "
+    "person, and I can't share any details without it. Could you tell me your date of birth, or "
+    "would you rather we call another time?",
+    "identity_declined": "No problem. If you'd like to talk to us, you can call our care team at "
+    "{phone}. Goodbye.",
+    "legitimacy": "That's a fair question. I'm an automated assistant calling from the "
+    f"{CLINIC_NAME} care team. We'll never ask you for payment or bank details. If you'd rather, "
+    "you can hang up and call us back at {phone}.",
+    "visit_change_verify_first": "I can help with that once I've confirmed who I'm speaking with. "
+    "Could you tell me your date of birth?",
+    "visit_cancel": "No problem. Someone from our scheduling team will call you to cancel it. "
+    "Thanks, goodbye.",
+    "visit_move": "No problem. Someone from our scheduling team will call you to find a new time. "
+    "Thanks, goodbye.",
+    "abuse_warning": "I want to help, but I can't carry on if the conversation stays like this. "
+    "Would you like to continue?",
+    "abuse_goodbye": "I'm going to end the call now. If you'd like to talk to us, you can call our "
+    "care team at {phone}. Goodbye.",
     "human_transfer": "Of course. Let me connect you with someone from our team.",
     "hold_for_human": "Please stay on the line, I'm connecting you with a team member now.",
     "clinical_transfer": "That's a really good question for a nurse, and I'm not able to give "

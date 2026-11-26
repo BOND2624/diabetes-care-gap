@@ -22,7 +22,7 @@ def test_campaign_defaults_come_from_settings(
 ) -> None:
     patient = add_patient(db)
     add_gap(db, patient, "A1c")
-    client.put(f"{API}/settings/max_attempts", json={"setting_value": "7"}, headers=admin_headers)
+    client.put(f"{API}/settings", json={"values": {"max_attempts": "7"}}, headers=admin_headers)
     response = client.post(
         f"{API}/campaigns",
         json={

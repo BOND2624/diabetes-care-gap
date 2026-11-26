@@ -7,6 +7,7 @@ line goes through the safety check first, then to the node for the current step.
 from collections.abc import Callable
 
 from app.conversation.nodes import barriers, callbacks, identity, navigation, questionnaire
+from app.conversation.nodes.conduct import check_conduct
 from app.conversation.nodes.safety import check_safety
 from app.conversation.state import CallState, CallStep, TurnRecord
 from app.conversation.tools import CallTools
@@ -51,8 +52,11 @@ def handle_turn(state: CallState, utterance: str, tools: CallTools, time_up: boo
 
     state.choices = []  # only the line about to be said may offer buttons
     safety_result = check_safety(state, utterance, tools)
+    conduct_reply = None if safety_result is not None else check_conduct(state, utterance, tools)
     if safety_result is not None:
         reply, flag = safety_result
+    elif conduct_reply is not None:
+        reply, flag = conduct_reply, SafetyFlag.NONE
     elif (
         time_up
         and not state.time_limited

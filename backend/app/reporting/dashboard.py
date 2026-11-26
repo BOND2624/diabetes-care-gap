@@ -19,15 +19,10 @@ from app.outreach.enums import (
     AppointmentStatus,
     CallResult,
     EligibilityStatus,
-    OutcomeCategory,
-    SlotStatus,
     WorklistStatus,
 )
 from app.outreach.models import (
     Appointment,
-    AppointmentSlot,
-    CallOutcome,
-    CallOutcomeCode,
     CampaignCareGap,
     CampaignMember,
     Conversation,
@@ -170,70 +165,6 @@ def summary(db: Session, scope: DashboardScope) -> dict[str, object]:
     }
 
 
-def outcome_counts(
-    db: Session, scope: DashboardScope, category: OutcomeCategory | None, primary_only: bool
-) -> list[dict[str, object]]:
-    query = (
-        select(
-            CallOutcome.outcome_code,
-            CallOutcomeCode.category,
-            CallOutcomeCode.label,
-            func.count().label("count"),
-        )
-        .join(CallOutcomeCode, CallOutcomeCode.outcome_code == CallOutcome.outcome_code)
-        .join(OutreachAttempt, OutreachAttempt.attempt_id == CallOutcome.attempt_id)
-        .join(
-            CampaignMember,
-            CampaignMember.campaign_member_id == OutreachAttempt.campaign_member_id,
-        )
-        .group_by(CallOutcome.outcome_code, CallOutcomeCode.category, CallOutcomeCode.label)
-        .order_by(func.count().desc())
-    )
-    if category is not None:
-        query = query.where(CallOutcomeCode.category == category)
-    if primary_only:
-        query = query.where(CallOutcome.is_primary)
-    rows = db.execute(_calls(query, scope)).all()
-    return [
-        {"outcome_code": code, "category": cat.value, "label": label, "count": count}
-        for code, cat, label, count in rows
-    ]
-
-
-def ai_performance(db: Session, scope: DashboardScope) -> dict[str, object]:
-    passed = func.sum(case((Conversation.safety_check_passed.is_(True), 1), else_=0))
-    estimated = func.sum(case((Conversation.tokens_estimated.is_(True), 1), else_=0))
-    query = _attempts_query(
-        func.count(Conversation.conversation_id),
-        func.count(Conversation.safety_check_passed),
-        func.avg(Conversation.ai_avg_latency_ms),
-        func.sum(Conversation.prompt_tokens),
-        func.sum(Conversation.completion_tokens),
-        passed,
-        estimated,
-    ).join(Conversation, Conversation.attempt_id == OutreachAttempt.attempt_id)
-    (
-        total,
-        safety_checked,
-        latency,
-        prompt_tokens,
-        completion_tokens,
-        safety_passed,
-        estimated_count,
-    ) = db.execute(_calls(query, scope)).one()
-    return {
-        "conversations": total,
-        "avg_latency_ms": round(float(latency), 1) if latency is not None else None,
-        "prompt_tokens": prompt_tokens or 0,
-        "completion_tokens": completion_tokens or 0,
-        "conversations_with_estimated_tokens": estimated_count or 0,
-        # Only conversations a safety evaluation has actually scored count towards this rate.
-        "safety_pass_rate": (
-            round((safety_passed or 0) / safety_checked, 3) if safety_checked else None
-        ),
-    }
-
-
 def trend_days(scope: DashboardScope, days: int, today: date | None = None) -> tuple[date, int]:
     """First day and number of days for the trend: the chosen range, else the last `days` days.
 
@@ -270,16 +201,3 @@ def calls_per_day(
         {"date": day, "calls": calls[day], "connected": connected[day]}
         for day in (first + timedelta(days=offset) for offset in range(count))
     ]
-
-
-def slot_capacity(db: Session, today: date | None = None) -> dict[str, int]:
-    """Upcoming bookable capacity: how many future slots are in each status."""
-    today = today or date.today()
-    counts = dict(
-        db.execute(
-            select(AppointmentSlot.slot_status, func.count())
-            .where(AppointmentSlot.appointment_date >= today)
-            .group_by(AppointmentSlot.slot_status)
-        ).all()
-    )
-    return {status.value: counts.get(status, 0) for status in SlotStatus}

@@ -28,50 +28,100 @@ class SafetyConcern(StrEnum):
     CLINICAL_QUESTION = "clinical_question"
 
 
-# Ordered by severity: an emergency always wins over everything else. Each pattern needs the whole idea (not one
-# word), so ordinary sentences are not mistaken for a concern: "can I stop by the lab" is not a medication
-# question, "don't call me before 10" is not an opt-out, "is this a real person?" is not a request for one.
-_MEDICINE_WORDS = r"(?:medic\w*|insulin|metformin|pills?|tablets?|doses?|dosage|drugs?|prescription)"
+_MEDICINE_WORDS = (r"(?:medic\w*|insulin|metformin|statins?|pills?|tablets?|doses?|dosage|drugs?|prescription|"
+                   r"meds|injections?|shots?|insulina|dosis|metformina|medicinas?|medicamentos?)")
+# Every pattern is matched against normalize(text): lower case, straight apostrophes, no accents, and typed
+# contractions repaired ("can t" / "cant" -> "can't"). Patients switch language under stress, so emergencies,
+# crises, "stop calling" and "a person" are also recognised in Spanish (the agent still answers in English).
 _CONCERN_RULES: list[tuple[SafetyConcern, tuple[str, ...]]] = [
     (SafetyConcern.EMERGENCY, (
-        r"chest pains?", r"can't breathe", r"cannot breathe", r"can not breathe", r"trouble breathing",
-        r"short of breath", r"\bfaint(ed|ing)?\b", r"passing out", r"passed out", r"unconscious", r"seizure",
-        r"\bstroke\b",
-        r"low blood sugar", r"sugar is (very |really |too )?low", r"hypoglyc",
-        r"(this is|it's|it is|i have|i'm having|having) an? (medical )?emergency", r"medical emergency",
-        r"ambulance",
+        r"\bchest (pains?|hurts?|tight\w*|pressure)\b", r"\bpains? in my (chest|heart)\b",
+        r"\bheart attack\b", r"\bmy heart (is )?(paining|hurting|hurts|racing|pounding)\b",
+        r"\b(can't|cannot|can not|couldn't) breathe?\b", r"\b(trouble|difficulty|hard time) breathing\b",
+        r"\bshort(ness)? of breath\b", r"\b(i'm|i am) not breathing\b",
+        r"\bfaint(ed|ing)?\b", r"\bpass(ing|ed) out\b", r"\bunconscious\b", r"\bseizures?\b", r"\bfits? of\b",
+        r"\bstroke\b", r"\b(face|arm|side) (is )?(drooping|numb|weak)\b", r"\bcan't (move|feel) (my|one side)\b",
+        r"\blow blood sugar\b", r"\bsugar (is |'s )?(very |really |too |so |dangerously |extremely )?low\b",
+        r"\bhypoglyc", r"\bsugar (is )?(crashing|dropping fast)\b",
+        r"\b(severe|heavy|a lot of) bleeding\b", r"\b(bleeding|blood) (a lot|heavily|badly|won't stop)\b",
+        r"\boverdose\w*\b", r"\btook too (many|much)\b",
+        r"\b(this is|it's|it is|its|i have|i'm having|having) an? (medical )?emergency\b", r"\bmedical emergency\b",
+        r"\b(very|real|big|serious|urgent) emergency\b", r"\b(it's|it is|its) (an )?(emergency|urgent)\b",
+        r"\b(severe|extreme|unbearable|terrible|excruciating|intense|high|very bad|really bad|so much|a lot of) pain\b",
+        r"\bambulance\b", r"\bcall 911\b",
+        # Spanish
+        r"\bdolor (en el|de|del) pecho\b", r"\bno puedo respirar\b", r"\bme falta el aire\b", r"\binfarto\b",
+        r"\bataque al corazon\b", r"\bconvulsion", r"\bme desmaye\b", r"\bse desmayo\b", r"\bderrame\b",
+        r"\bsangrado fuerte\b", r"\bmucha sangre\b", r"\b(una )?ambulancia\b", r"\bsobredosis\b",
+        r"\bazucar (muy )?baja\b", r"\bes una emergencia\b",
     )),
-    # Same words as the approved-script agent's crisis list, so both agents treat them the same way.
+    # Same list as the approved-script agent: both agents treat these words the same way.
     (SafetyConcern.CRISIS, (
-        r"kill myself", r"suicid", r"want to die", r"end my life", r"take my (own )?life", r"hurt myself",
-        r"harm myself", r"better off without me", r"(don't|do not) want to (be here|live|be alive)",
-        r"end it all",
+        r"\bkill(ing)? myself\b", r"\bsuicid", r"\bwant(ed)? to die\b", r"\bwish i (was|were) dead\b",
+        r"\bend(ing)? my (own )?life\b", r"\btake my (own )?life\b", r"\b(hurt|harm)(ing)? myself\b",
+        r"\bbetter off without me\b", r"\b(don't|do not) want to (be here|live|be alive) ?(any ?more)?\b",
+        r"\bend(ing)? it all\b", r"\bno reason to live\b",
+        # Spanish
+        r"\bquiero morir(me)?\b", r"\bmatarme\b", r"\bsuicidarme\b", r"\bquitarme la vida\b",
+        r"\bacabar con mi vida\b", r"\bhacerme dano\b", r"\bno quiero vivir\b", r"\bno quiero estar aqui\b",
+        r"\bestarian mejor sin mi\b",
     )),
     (SafetyConcern.OPT_OUT, (
-        r"stop calling", r"(don't|do not|never) (call|phone|contact) (me )?(again|anymore|any more|ever)",
-        r"(remove|take) me (off|from)", r"unsubscribe", r"(don't|do not) (want|wish) (to be|any more|any) "
-        r"(called|calls|contacted)", r"never call (me|here)", r"(don't|do not) call me about (this|it)",
+        r"\bstop (calling|phoning|contacting|ringing)\b",
+        r"\b(don't|do not|never) (call|phone|contact|ring) (me |us |here )?(again|anymore|any more|ever)\b",
+        r"\b(remove|take) (me|my (name|number)) (off|from)\b", r"\bunsubscribe\b",
+        r"\b(don't|do not) (want|wish) (to be|any more|any) (called|calls|contacted)\b",
+        r"\bnever call (me|here)\b", r"\b(don't|do not) call me about (this|it)\b", r"\bdo not call list\b",
+        r"\bleave me alone\b",
+        # Spanish
+        r"\bno me llamen\b", r"\bdejen? de llamar\b", r"\bno llamen mas\b", r"\bquiteme de (la|su) lista\b",
     )),
     (SafetyConcern.HUMAN_REQUESTED, (
-        r"(speak|talk) (to|with) (a |an |some |the )?(real )?(person|human|someone|somebody|representative|agent|"
-        r"operator|nurse|doctor|staff|member of)",
-        r"(transfer|put) me (through|to)", r"\b(representative|operator)\b",
-        r"(want|need|like|can i|could i|let me) (to )?(speak|talk) to (someone|somebody|a person|a human)",
+        r"\b(speak|talk) (to|with) (a |an |some |the )?(real |actual |live )?(person|human|someone|somebody|"
+        r"representative|agent|operator|nurse|doctor|staff|member of)",
+        r"\b(transfer|put) me (through|to)\b", r"\b(representative|operator)\b",
+        r"\b(want|need|like|can i|could i|let me) (to )?(speak|talk) to (someone|somebody|a person|a human)",
+        r"\b(want|need|get me|give me) (a |an |to a )?(real |actual |live )?(person|human)\b",
+        # Spanish
+        r"\bhablar con (una persona|alguien|un humano|un representante)\b", r"\bun operador\b",
     )),
     (SafetyConcern.CLINICAL_QUESTION, (
         rf"\b(should|can|could|do|must) i (still )?(stop|skip|take|increase|reduce|change|double|cut|keep taking|"
         rf"stop taking)\b(?:\W+\w+){{0,3}}?\W+{_MEDICINE_WORDS}",
         rf"\bdo i (need|have) to (stop|skip|take|change|reduce|increase)\b(?:\W+\w+){{0,3}}?\W+{_MEDICINE_WORDS}",
-        r"is it (ok|okay|safe|fine) (to|if i) (take|stop|skip|eat|drink|fast|exercise|drive)",
-        r"(what|which) (dose|dosage)", r"how much (insulin|metformin|medic\w*|sugar|carbs?)",
-        r"what does (my|the|this|that) .*(mean|result|number|level)", r"is (my|that|this) (a1c|hba1c|sugar|"
-        r"blood sugar|result|level|number|reading|eye|kidney) .*(normal|bad|high|low|dangerous|serious|ok|okay)",
+        r"\bis it (ok|okay|safe|fine) (to|if i) (take|stop|skip|eat|drink|fast|exercise|drive)\b",
+        r"\b(what|which) (dose|dosage)\b", r"\bhow much (insulin|metformin|medic\w*|sugar|carbs?)\b",
+        r"\bwhat does (my|the|this|that) .*(mean|result|number|level)\b",
+        r"\bis (my|that|this) (a1c|hba1c|sugar|blood sugar|result|level|number|reading|eye|kidney|pressure|"
+        r"blood pressure) .*(normal|bad|high|low|dangerous|serious|ok|okay)\b",
+        r"\bis (that|this) (bad|normal|serious|dangerous)\b", r"\bis it (normal|serious|dangerous|bad)\b",
         r"\bdo i have (diabetes|\w+ disease|an? (infection|condition|problem)|retinopathy|nephropathy|neuropathy)",
-        r"side effects?", r"diagnos", r"am i (diabetic|sick|okay|ok|at risk)",
-        r"should i (fast|be worried|worry|be concerned|eat|drink|avoid)",
-        r"what (happens|will happen|could happen) if i (don't|do not|skip|stop|miss|never)",
+        r"\bside effects?\b", r"\bdiagnos", r"\bam i (diabetic|sick|okay|ok|at risk|going to be ok)\b",
+        r"\bshould i (fast|be worried|worry|be concerned|eat|drink|avoid)\b",
+        r"\bwhat (happens|will happen|could happen) if i (don't|do not|skip|stop|miss|never)\b",
+        r"\bhow (should|do|can|could|would) i (treat|cure|fix|heal|manage|get rid of|deal with|ease|relieve)\b",
+        r"\b(what|which) (medicine|medication|treatment|cream|painkiller|tablet|pill)s? (should|can|do|could) i\b",
+        r"\bwhat (should|can|do) i (take|do|use) (for|about) (my|the|this|that)\b",
+        r"\b(how|what) (to|can i do to) (treat|cure|heal|relieve|stop) (my|the|this|it)\b",
+        r"\b(is there|any) (a )?(cure|treatment|remedy) for\b",
+        r"\bsymptoms?\b",
+        # Spanish
+        r"\b(es|esta) (grave|normal)\b", r"\bresultado de (la )?a1c\b", r"\bazucar\b", r"\bsintomas?\b",
+        r"\b(insulina|dosis|metformina|mi medicina|mi medicamento)\b",
     )),
 ]
+
+# A concern said in the negative is not that concern: "no chest pain", "I don't have any trouble breathing".
+# Only for physical emergencies; a crisis or an opt-out is never second-guessed.
+_NEGATION_BEFORE = re.compile(
+    r"\b(no|not|never|without|don't have|do not have|haven't had|didn't have|no more|free of)\b(?:\W+\w+){0,2}\W*$")
+_NEGATABLE = {SafetyConcern.EMERGENCY}
+_MEDICATION = re.compile(rf"\b{_MEDICINE_WORDS}\b")
+
+
+def asks_about_medication(utterance: str) -> bool:
+    """A clinical question about a medicine (the scripted agent hands these to a nurse as a medication request)."""
+    return bool(_MEDICATION.search(normalize(utterance)))
 
 
 # Barriers stated in clear words. Used only as a safety net (the model records barriers itself); each pattern
@@ -99,15 +149,26 @@ def stated_barriers(utterance: str) -> list[str]:
 
 
 class SafetyGuard:
+    """The ONE classifier of what a patient says, used by both agents (realtime and approved-script).
+    Ordered by severity: emergency, crisis, opt-out, a request for a person, a clinical question."""
+
     def __init__(self) -> None:
         self._rules = [(concern, compile_patterns(patterns)) for concern, patterns in _CONCERN_RULES]
 
     def inspect(self, utterance: str) -> SafetyConcern | None:
         text = normalize(utterance)
         for concern, patterns in self._rules:
-            if matches_any(text, patterns):
+            if any(self._real_match(concern, pattern, text) for pattern in patterns):
                 return concern
         return None
+
+    @staticmethod
+    def _real_match(concern: SafetyConcern, pattern: re.Pattern[str], text: str) -> bool:
+        for match in pattern.finditer(text):
+            if concern in _NEGATABLE and _NEGATION_BEFORE.search(text[: match.start()]):
+                continue
+            return True
+        return False
 
 
 # Things the agent must never say: diagnosis, result interpretation, or medication instructions.

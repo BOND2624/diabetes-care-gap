@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.database import utc_now
 from app.outreach import calls
 from app.outreach.models import Conversation
-from tests.conftest import API, add_slot
+from tests.conftest import API
 from tests.scenarios.test_saved_calls import VERIFIED, simulate
 
 Headers = dict[str, str]
@@ -47,17 +47,6 @@ def test_safety_flag_that_was_escalated_passes_the_safety_check(
     assert db.scalars(select(Conversation)).one().safety_check_passed is True
 
 
-def test_ai_performance_endpoint_is_no_longer_empty(
-    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
-) -> None:
-    simulate(db, running, (*VERIFIED, "no, not interested"))
-    ai = client.get(f"{API}/dashboard/ai-performance", headers=coordinator_headers).json()
-    assert ai["conversations"] == 1
-    assert ai["prompt_tokens"] > 0
-    assert ai["conversations_with_estimated_tokens"] == 1
-    assert ai["safety_pass_rate"] == 1.0
-
-
 def test_calls_per_day_fills_every_day(
     client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
 ) -> None:
@@ -77,9 +66,3 @@ def test_calls_per_day_fills_every_day(
     assert [day["calls"] for day in days] == [0, 0, 0, 1, 0, 0, 1]
 
 
-def test_capacity_counts_future_slots_by_status(
-    client: TestClient, db: Session, coordinator_headers: Headers
-) -> None:
-    add_slot(db)
-    capacity = client.get(f"{API}/dashboard/capacity", headers=coordinator_headers).json()
-    assert capacity == {"available": 1, "reserved": 0, "booked": 0}

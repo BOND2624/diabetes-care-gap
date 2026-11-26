@@ -127,18 +127,6 @@ def _default_offers() -> list[SlotOffer]:
     ]
 
 
-class MockVoiceAgent:
-    def __init__(self) -> None:
-        self.transfers: list[tuple[str, str]] = []
-        self.ended_calls: list[str] = []
-
-    def transfer_to_person(self, live_call_id: str, target_name: str) -> None:
-        self.transfers.append((live_call_id, target_name))
-
-    def end_call(self, live_call_id: str) -> None:
-        self.ended_calls.append(live_call_id)
-
-
 class MockReminderSender:
     """Records each reminder instead of sending it (no SMS gateway or phone line in mock mode)."""
 
@@ -147,8 +135,3 @@ class MockReminderSender:
 
     def send(self, patient_token: str, phone_number: str, channel: str, message: str) -> None:
         self.sent.append((patient_token, channel, message))
-
-
-class MockContentSearch:
-    def find_approved(self, query: str) -> list[str]:
-        return []

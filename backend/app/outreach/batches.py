@@ -13,7 +13,6 @@ from app.outreach.call_gates import (
     calls_today,
     campaign_block_reason,
     member_block_reason,
-    start_of_day,
 )
 from app.outreach.campaigns import get_campaign
 from app.outreach.enums import (
@@ -93,8 +92,9 @@ def queue_all_running_campaigns(
 def queue_due_callbacks(
     db: Session, queue: JobQueue, moment: datetime | None = None, room: int | None = None
 ) -> int:
-    """The agent makes the callbacks booked in its calendar that are due (from the start of today
-    up to now). The callback item is resolved and the patient goes back into the calls; every
+    """The agent makes the callbacks booked in its calendar that are due (up to now, oldest first:
+    one missed on its day, e.g. the server was down or the hour was full, is still made, never
+    dropped). The callback item is resolved and the patient goes back into the calls; every
     calling rule still applies, except retry spacing: the patient asked for this call."""
     moment = moment or utc_now()
     room = room_this_hour(db, moment) if room is None else room
@@ -103,7 +103,6 @@ def queue_due_callbacks(
         .where(
             WorklistItem.item_type == WorklistItemType.CALLBACK,
             WorklistItem.status != WorklistStatus.RESOLVED,
-            WorklistItem.callback_at >= start_of_day(moment),
             WorklistItem.callback_at <= moment,
         )
         .order_by(WorklistItem.callback_at)

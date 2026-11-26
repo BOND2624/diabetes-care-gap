@@ -9,7 +9,6 @@ is read from the database: calls are outreach attempts (dialed_at), callbacks ar
 worklist items (callback_at).
 """
 
-from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 
 from sqlalchemy import func, select
@@ -236,35 +235,3 @@ def next_working_morning(moment: datetime) -> datetime:
     while day.weekday() not in WORKDAYS:
         day += timedelta(days=1)
     return datetime.combine(day, time.min).astimezone()
-
-
-@dataclass
-class CalendarHour:
-    hour: int
-    calls: int
-    callbacks: list[WorklistItem] = field(default_factory=list)
-
-    @property
-    def used(self) -> int:
-        return self.calls + len(self.callbacks)
-
-
-@dataclass
-class CalendarDay:
-    day: date
-    hours: list[CalendarHour]
-
-
-def week(db: Session, monday: date) -> tuple[int, list[int], list[CalendarDay]]:
-    """Monday to Friday of the week starting `monday`: per calling hour, the calls placed and
-    the callbacks booked. Returns (calls per hour, the hours, the days)."""
-    hours = calling_hours(db)
-    days = []
-    for offset in WORKDAYS:
-        day = monday + timedelta(days=offset)
-        rows = []
-        for hour in hours:
-            begin, end = _range(hour_start(day, hour))
-            rows.append(CalendarHour(hour, calls_in(db, begin, end), callbacks_in(db, begin, end)))
-        days.append(CalendarDay(day, rows))
-    return agent_calls_per_hour(db), hours, days

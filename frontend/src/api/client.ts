@@ -1,9 +1,7 @@
 import type {
   AddPatientsResult,
   AgentDaySchedule,
-  CallScheduleFilters,
   CampaignSaved,
-  ScheduledCall,
   WorklistAlerts,
   AppRole,
   AppSettings,
@@ -13,20 +11,15 @@ import type {
   AuditEntry,
   AuditFilters,
   BookingInput,
-  BuildMembersResult,
   CallAttempt,
   Campaign,
   CampaignCapacity,
   CampaignInput,
   CampaignMember,
-  AgentCalendar,
   Assignee,
-  CallablePatient,
   ChatReply,
   ChatThread,
   ChatThreadRow,
-  CallPreview,
-  SavedCall,
   CampaignOptions,
   EligiblePatient,
   SlotAvailability,
@@ -45,7 +38,6 @@ import type {
   Patient,
   PatientCampaign,
   PatientFilters,
-  RunBatchResult,
   SettingsView,
   Slot,
   SlotFilters,
@@ -93,15 +85,6 @@ export interface ApiClient {
   /** Admin: reject a draft with a reason; it stays a draft for the coordinator to fix. */
   rejectCampaign(campaignId: string, reason: string): Promise<Campaign>;
   updateCampaign(campaignId: string, input: CampaignInput): Promise<CampaignSaved>;
-  submitCampaign(campaignId: string): Promise<Campaign>;
-  approveCampaign(campaignId: string): Promise<Campaign>;
-  sendBackCampaign(campaignId: string, reason: string): Promise<Campaign>;
-  startCampaign(campaignId: string): Promise<Campaign>;
-  completeCampaign(campaignId: string): Promise<Campaign>;
-  /** Admin: a completed campaign back to running while its dates last; the reason is audited. */
-  reopenCampaign(campaignId: string, reason: string): Promise<Campaign>;
-  buildCampaignMembers(campaignId: string): Promise<BuildMembersResult>;
-  runCampaignBatch(campaignId: string): Promise<RunBatchResult>;
   listCampaignMembers(campaignId: string): Promise<CampaignMember[]>;
   setMemberWorkflow(memberId: string, status: WorkflowStatus): Promise<CampaignMember>;
   /** Eligible patients against free slots within the campaign's dates. */
@@ -119,12 +102,6 @@ export interface ApiClient {
   removeCampaignPatients(campaignId: string, patientIds: string[]): Promise<number>;
   /** Admin: opens `count` more slots of one service within the campaign's remaining days. */
   addCampaignSlots(campaignId: string, service: string, count: number): Promise<number>;
-  /** Patient call page: the campaign's patients who can be called. */
-  listCallablePatients(campaignId: string): Promise<CallablePatient[]>;
-  /** Patient call page: the agent's replies to what the patient has said so far (not saved). */
-  previewCall(campaignId: string, patientToken: string, lines: string[]): Promise<CallPreview>;
-  /** Patient call page: saves the call like a phone call the agent made. */
-  finishCall(campaignId: string, patientToken: string, lines: string[]): Promise<SavedCall>;
   /** Chat: the campaign's patients, each with their thread's state. */
   listChatThreads(campaignId: string): Promise<ChatThreadRow[]>;
   /** Chat: one patient's thread (conversations, worklist, appointments, care gaps). */
@@ -135,10 +112,6 @@ export interface ApiClient {
   sendChatMessage(conversationId: string, text: string): Promise<ChatReply>;
   /** Chat: the patient hangs up; the conversation is saved like the end of a call. */
   endChat(conversationId: string): Promise<ChatReply>;
-  /** The voice agent's calling calendar for the week containing `weekStart` (Mon–Fri). */
-  getAgentCalendar(weekStart: string): Promise<AgentCalendar>;
-  /** When the agent's outreach calls and callbacks happen, with their type and status. */
-  getCallSchedule(filters: CallScheduleFilters): Promise<ScheduledCall[]>;
   /** The agent's own day, 10-minute slot by slot: what it checks before booking any call. */
   getAgentDay(day: string): Promise<AgentDaySchedule>;
   /** Free appointment slots between two dates (inclusive), at clinics that offer these care gaps. */
@@ -156,8 +129,6 @@ export interface ApiClient {
 
   /** Coordinators see every item; Staff see only the items assigned to them. */
   listWorklist(filters: WorklistFilters): Promise<WorklistItem[]>;
-  /** One item (403 for Staff when it is assigned to someone else). */
-  getWorklistItem(itemId: string): Promise<WorklistItem>;
   /** Items the system could not assign to anyone (coordinators and the Admin). */
   getWorklistAlerts(): Promise<WorklistAlerts>;
   /** Who items can be reassigned to (coordinators and the Admin only). */

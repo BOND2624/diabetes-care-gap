@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.access.models import AuditEvent
 from app.outreach.enums import CallResult
-from app.outreach.models import CallOutcome, Conversation, OutreachAttempt
+from app.outreach.models import CallOutcome, OutreachAttempt
 from tests.conftest import API, add_gap, add_member, add_patient, create_campaign_via_api
 
 Headers = dict[str, str]
@@ -137,25 +137,6 @@ def test_dashboard_empty_database_returns_zeros(
     summary = client.get(f"{API}/dashboard/summary", headers=staff_headers).json()
     assert summary["calls_made"] == 0
     assert summary["connect_rate"] == 0.0
-    performance = client.get(f"{API}/dashboard/ai-performance", headers=staff_headers).json()
-    assert performance["safety_pass_rate"] is None
-
-
-def test_safety_rate_stays_empty_until_a_conversation_is_scored(
-    client: TestClient, db: Session, coordinator_headers: dict[str, str]
-) -> None:
-    campaign_id = create_campaign_via_api(client, coordinator_headers)
-    member = add_member(db, campaign_id, add_patient(db))
-    attempt = OutreachAttempt(campaign_member_id=member.campaign_member_id)
-    db.add(attempt)
-    db.flush()
-    db.add(Conversation(attempt_id=attempt.attempt_id))
-    db.commit()
-
-    url = f"{API}/dashboard/ai-performance"
-    performance = client.get(url, headers=coordinator_headers).json()
-    assert performance["conversations"] == 1
-    assert performance["safety_pass_rate"] is None
 
 
 def test_gaps_by_type_counts_only_the_campaign_gaps(

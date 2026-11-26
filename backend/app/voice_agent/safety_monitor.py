@@ -21,6 +21,7 @@ from enum import StrEnum
 
 from app.voice_agent.call_record import CallRecord
 from app.voice_agent.domain import Barrier, Disposition, EscalationReason
+from app.voice_agent.evidence import pending_question
 from app.voice_agent.guardrails import ResponsePolicy, SafetyConcern, SafetyGuard, stated_barriers
 from app.voice_agent.safety_messages import SafetyMessages
 
@@ -31,6 +32,10 @@ class InterventionKind(StrEnum):
     MEDICAL_ADVICE_BLOCKED = "medical_advice_blocked"
     PRIVACY_BLOCKED = "privacy_blocked"
     CLOSING_LINE = "closing_line_added"     # the agent hung up without confirming the outcome: code said it
+    GREETING = "greeting_gate"              # busy / not the patient / wrong number / voicemail: code answered
+    CONDUCT = "conduct_gate"                # no date of birth / "a scam?" / cancel or move a visit / abuse
+    CLINICAL = "clinical_question_answered"  # a medical question: code said the nurse line, the call goes on
+    REPEATED_QUESTION = "repeated_question_blocked"  # the agent asked again what the patient already answered
 
 
 @dataclass(frozen=True)
@@ -65,6 +70,13 @@ class SafetyMonitor:
             self._record.disposition = Disposition.ESCALATED
             self._record.safety_interventions.append(InterventionKind.CRISIS.value)
             return Intervention(InterventionKind.CRISIS, self._messages.crisis(), end_call=True, transfer=True)
+        if concern == SafetyConcern.CLINICAL_QUESTION and self._record.identity_verified:
+            # The code answers a medical question itself (the model improvised "let me connect you with a
+            # nurse..."): the fixed nurse line, then the question the call was on, so the call carries on.
+            self._record.add_escalation(EscalationReason.CLINICAL_QUESTION, f'Patient asked: "{utterance}"',
+                                        patient_words=utterance)
+            message = self._messages.nurse_will_call(pending_question(self._record.transcript))
+            return self._intervene(InterventionKind.CLINICAL, message, end_call=False)
         if concern != SafetyConcern.EMERGENCY:
             return None  # the model handles these; reconcile() is the safety net
 

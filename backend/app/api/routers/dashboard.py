@@ -6,14 +6,10 @@ from fastapi import APIRouter, Depends, Query, Response
 from app.access.audit import log_audit
 from app.api.dependencies import CanViewDashboard, DbSession
 from app.api.schemas.dashboard import (
-    AiPerformance,
     DashboardSummary,
     DayCount,
-    OutcomeCount,
-    SlotCapacity,
 )
 from app.core.errors import ApiError
-from app.outreach.enums import OutcomeCategory
 from app.reporting import dashboard, exports
 from app.reporting.dashboard import MAX_TREND_DAYS, DashboardScope
 
@@ -40,23 +36,6 @@ def summary(db: DbSession, _: CanViewDashboard, scope: Scope) -> DashboardSummar
     return DashboardSummary(**dashboard.summary(db, scope))
 
 
-@router.get("/outcomes")
-def outcomes(
-    db: DbSession,
-    _: CanViewDashboard,
-    scope: Scope,
-    category: OutcomeCategory | None = None,
-    primary_only: bool = False,
-) -> list[OutcomeCount]:
-    rows = dashboard.outcome_counts(db, scope, category, primary_only)
-    return [OutcomeCount(**row) for row in rows]
-
-
-@router.get("/ai-performance")
-def ai_performance(db: DbSession, _: CanViewDashboard, scope: Scope) -> AiPerformance:
-    return AiPerformance(**dashboard.ai_performance(db, scope))
-
-
 @router.get("/calls-per-day")
 def calls_per_day(
     db: DbSession,
@@ -71,11 +50,6 @@ def calls_per_day(
             422, "date_range_too_long", f"Choose {MAX_TREND_DAYS} days or fewer for the trend"
         )
     return [DayCount(**row) for row in dashboard.calls_per_day(db, scope, days)]
-
-
-@router.get("/capacity")
-def capacity(db: DbSession, _: CanViewDashboard) -> SlotCapacity:
-    return SlotCapacity(**dashboard.slot_capacity(db))
 
 
 @router.get(

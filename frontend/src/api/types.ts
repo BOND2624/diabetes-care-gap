@@ -197,11 +197,6 @@ export interface CampaignMember {
   workflowStatus: WorkflowStatus;
 }
 
-export interface BuildMembersResult {
-  eligible: number;
-  excluded: number;
-}
-
 /** Eligible patients against free appointment slots within the campaign's dates. */
 /** One kind of visit (e.g. the eye clinic): who still needs it and the free slots that fit. */
 export interface ServiceCapacity {
@@ -234,12 +229,6 @@ export interface CampaignCapacity {
   services: ServiceCapacity[];
   schedulableMemberIds: string[];
   unscheduledMemberIds: string[]; // still need a visit, but no slot fits them
-}
-
-export interface RunBatchResult {
-  queued: number;
-  processed: number;
-  skipped: Record<string, number>;
 }
 
 // ---- Patients ----
@@ -495,13 +484,6 @@ export interface AgentDaySchedule {
   slots: AgentSlot[];
 }
 
-export interface CallScheduleFilters {
-  fromDate: string; // YYYY-MM-DD
-  toDate: string; // YYYY-MM-DD
-  campaignId?: string;
-  status?: ScheduledCallStatus;
-}
-
 export interface BookingInput {
   memberId: string;
   careGapId: string;
@@ -528,12 +510,6 @@ export interface AuditFilters {
 }
 
 // ---- The Patient call page ----
-
-/** A campaign's eligible patient who can still be called about an open care gap. */
-export interface CallablePatient {
-  patientToken: string; // the MRN
-  fullName: string;
-}
 
 export interface CallTurn {
   speaker: "agent" | "patient";
@@ -568,36 +544,6 @@ export interface SavedCall {
 
 // ---- The voice agent's calling calendar ----
 
-/** A callback booked in the agent's calendar (an open callback worklist item). */
-export interface AgentCallback {
-  itemId: string;
-  patientToken: string | null; // the MRN
-  patientName: string | null;
-  reason: string;
-  at: string; // ISO date-time
-}
-
-/** One calling hour: calls already placed plus callbacks booked, against the hourly limit. */
-export interface AgentHour {
-  hour: number; // 9 means 09:00-10:00
-  calls: number;
-  callbacks: AgentCallback[];
-  used: number;
-  free: number;
-}
-
-export interface AgentDay {
-  date: string; // YYYY-MM-DD
-  hours: AgentHour[];
-}
-
-/** One week, Monday to Friday. */
-export interface AgentCalendar {
-  callsPerHour: number;
-  hours: number[];
-  days: AgentDay[];
-}
-
 export interface AppSettings {
   dailyCallLimit: number;
   callingWindowStart: string;
@@ -630,11 +576,6 @@ export interface DashboardFilters {
 export interface DownloadFile {
   filename: string;
   content: Blob;
-}
-
-export interface CountItem {
-  label: string;
-  count: number;
 }
 
 export interface TrendPoint {

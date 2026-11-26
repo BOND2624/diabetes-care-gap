@@ -4,7 +4,7 @@ from fastapi import APIRouter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import CanRunCampaigns, CanViewConversations, DbSession, Paging
+from app.api.dependencies import AdminOnly, CanViewConversations, DbSession, Paging
 from app.api.schemas.common import Page
 from app.api.schemas.outreach import (
     AttemptCreate,
@@ -36,6 +36,9 @@ from app.outreach.models import (
 from app.outreach.outcomes import NewOutcome
 from app.reporting.context import attempt_members, member_context
 
+# Reading calls is for everyone who views conversations. Writing a call record by hand (an attempt,
+# its outcomes, turns, the identity check, closing it) is Admin only: the voice agent writes these
+# itself, and a person must not be able to make up a call that never happened.
 router = APIRouter(tags=["outreach"])
 
 
@@ -97,14 +100,14 @@ def list_attempts(
 
 
 @router.post("/outreach-attempts", status_code=201)
-def create_attempt(body: AttemptCreate, db: DbSession, principal: CanRunCampaigns) -> AttemptOut:
+def create_attempt(body: AttemptCreate, db: DbSession, principal: AdminOnly) -> AttemptOut:
     attempt = calls.create_attempt(db, principal.user_id, body.campaign_member_id)
     return AttemptOut.model_validate(attempt)
 
 
 @router.patch("/outreach-attempts/{attempt_id}")
 def update_attempt(
-    attempt_id: str, body: AttemptUpdate, db: DbSession, principal: CanRunCampaigns
+    attempt_id: str, body: AttemptUpdate, db: DbSession, principal: AdminOnly
 ) -> AttemptOut:
     attempt = calls.update_attempt(
         db, principal.user_id, attempt_id, body.call_result, body.outcome_status
@@ -114,7 +117,7 @@ def update_attempt(
 
 @router.post("/outreach-attempts/{attempt_id}/outcomes", status_code=201)
 def record_outcomes(
-    attempt_id: str, body: OutcomesCreate, db: DbSession, principal: CanRunCampaigns
+    attempt_id: str, body: OutcomesCreate, db: DbSession, principal: AdminOnly
 ) -> list[OutcomeOut]:
     conversation_ids = {outcome.conversation_id for outcome in body.outcomes}
     if len(conversation_ids) > 1:
@@ -138,7 +141,7 @@ def record_outcomes(
 
 @router.patch("/call-outcomes/{outcome_id}")
 def update_outcome(
-    outcome_id: str, body: OutcomeUpdate, db: DbSession, principal: CanRunCampaigns
+    outcome_id: str, body: OutcomeUpdate, db: DbSession, principal: AdminOnly
 ) -> OutcomeOut:
     row = outcomes.update_outcome(
         db, principal.user_id, outcome_id, body.outcome_code, body.next_action, body.is_primary
@@ -191,7 +194,7 @@ def list_conversations(
 
 @router.post("/conversations", status_code=201)
 def open_conversation(
-    body: ConversationCreate, db: DbSession, principal: CanRunCampaigns
+    body: ConversationCreate, db: DbSession, principal: AdminOnly
 ) -> ConversationOut:
     row = calls.open_conversation(db, principal.user_id, body.attempt_id)
     return ConversationOut.model_validate(row)
@@ -211,7 +214,7 @@ def get_conversation(
 
 @router.post("/conversations/{conversation_id}/verify")
 def verify(
-    conversation_id: str, body: VerifyRequest, db: DbSession, principal: CanRunCampaigns
+    conversation_id: str, body: VerifyRequest, db: DbSession, principal: AdminOnly
 ) -> VerifyResult:
     verified = calls.verify_identity(
         db, principal.user_id, conversation_id, body.date_of_birth, body.zip_code
@@ -221,7 +224,7 @@ def verify(
 
 @router.post("/conversations/{conversation_id}/turns", status_code=201)
 def add_turn(
-    conversation_id: str, body: TurnCreate, db: DbSession, principal: CanRunCampaigns
+    conversation_id: str, body: TurnCreate, db: DbSession, principal: AdminOnly
 ) -> TurnOut:
     turn = calls.add_turn(
         db,
@@ -237,7 +240,7 @@ def add_turn(
 
 @router.patch("/conversations/{conversation_id}/close")
 def close_conversation(
-    conversation_id: str, body: ConversationClose, db: DbSession, principal: CanRunCampaigns
+    conversation_id: str, body: ConversationClose, db: DbSession, principal: AdminOnly
 ) -> ConversationOut:
     row = calls.close_conversation(db, principal.user_id, conversation_id, **body.model_dump())
     return ConversationOut.model_validate(row)

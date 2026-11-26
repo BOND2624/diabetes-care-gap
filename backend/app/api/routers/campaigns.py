@@ -37,7 +37,6 @@ from app.api.schemas.campaigns import (
 )
 from app.api.schemas.common import Page
 from app.conversation.worker import drain_queue
-from app.core.config import get_settings
 from app.core.errors import ApiError
 from app.outreach import campaigns
 from app.outreach.batches import queue_batch
@@ -363,7 +362,5 @@ def update_member(
 def run_batch(campaign_id: str, db: DbSession, principal: CanRunCampaigns) -> RunBatchResult:
     queue = get_job_queue()
     result = queue_batch(db, queue, campaign_id)
-    processed = 0
-    if get_settings().provider_mode == "mock":
-        processed = drain_queue(db, queue, load_pack())
+    processed = drain_queue(db, queue, load_pack())
     return RunBatchResult(queued=result["queued"], skipped=result["skipped"], processed=processed)

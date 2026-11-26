@@ -12,7 +12,7 @@ Headers = dict[str, str]
 
 def test_unknown_setting_is_rejected(client: TestClient, admin_headers: Headers) -> None:
     response = client.put(
-        f"{API}/settings/colour", json={"setting_value": "x"}, headers=admin_headers
+        f"{API}/settings", json={"values": {"colour": "x"}}, headers=admin_headers
     )
     assert response.status_code == 404
     assert response.json()["error"] == "unknown_setting"
@@ -21,7 +21,7 @@ def test_unknown_setting_is_rejected(client: TestClient, admin_headers: Headers)
 def test_out_of_range_number_is_rejected(client: TestClient, admin_headers: Headers) -> None:
     for value in ("0", "11", "-1", "three"):
         response = client.put(
-            f"{API}/settings/max_attempts", json={"setting_value": value}, headers=admin_headers
+            f"{API}/settings", json={"values": {"max_attempts": value}}, headers=admin_headers
         )
         assert response.status_code == 422, value
 
@@ -30,11 +30,11 @@ def test_bad_time_and_reversed_window_are_rejected(
     client: TestClient, admin_headers: Headers
 ) -> None:
     bad = client.put(
-        f"{API}/settings/calling_window_end", json={"setting_value": "25:00"}, headers=admin_headers
+        f"{API}/settings", json={"values": {"calling_window_end": "25:00"}}, headers=admin_headers
     )
     assert bad.status_code == 422
     reversed_window = client.put(
-        f"{API}/settings/calling_window_end", json={"setting_value": "07:00"}, headers=admin_headers
+        f"{API}/settings", json={"values": {"calling_window_end": "07:00"}}, headers=admin_headers
     )
     assert reversed_window.json()["error"] == "invalid_calling_window"
 
@@ -73,7 +73,7 @@ def test_bulk_update_saves_nothing_when_one_value_is_bad(
 def test_change_is_audited_with_old_and_new_value(
     client: TestClient, db: Session, admin_headers: Headers
 ) -> None:
-    client.put(f"{API}/settings/max_attempts", json={"setting_value": "5"}, headers=admin_headers)
+    client.put(f"{API}/settings", json={"values": {"max_attempts": "5"}}, headers=admin_headers)
     event = db.scalars(select(AuditEvent).where(AuditEvent.action_type == "setting.update")).one()
     assert event.change_description == "max_attempts: 3 -> 5"
 
@@ -83,4 +83,5 @@ def test_health_reports_database_and_mock_services(
 ) -> None:
     health = client.get(f"{API}/settings/health", headers=admin_headers).json()
     assert health[0] == {"service": "Database", "status": "healthy"}
-    assert {item["status"] for item in health[1:]} == {"mock"}
+    assert health[1]["service"] == "Realtime voice agent (Azure OpenAI)"
+    assert health[1]["status"] in {"configured", "not_configured"}

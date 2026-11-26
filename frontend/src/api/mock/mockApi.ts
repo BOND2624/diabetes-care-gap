@@ -2,20 +2,16 @@ import type { ApiClient } from "../client";
 import { ApiError, getAuthToken } from "../http";
 import type {
   AddPatientsResult,
-  AgentCalendar,
   AppRole,
   Appointment,
-  BuildMembersResult,
   CallAttempt,
   Campaign,
   CampaignInput,
   CampaignSaved,
-  CampaignStatus,
   EligiblePatient,
   OutcomeStatus,
   Patient,
   RejectedPatient,
-  RunBatchResult,
   ScheduledCall,
   Slot,
   User,
@@ -46,21 +42,7 @@ const CAMPAIGN_PLANNERS: AppRole[] = ["admin", "campaign_coordinator"];
 const WORKLIST_SUPERVISORS: AppRole[] = ["admin", "staff_coordinator"];
 const WORKLIST_WORKERS: AppRole[] = [...WORKLIST_SUPERVISORS, "staff"];
 const PAGE_SIZE = 25;
-/** The same forward-only path as backend/app/outreach/campaigns.py NEXT_STATUS. */
-const NEXT_STATUS: Partial<Record<CampaignStatus, CampaignStatus>> = {
-  draft: "submitted",
-  submitted: "approved",
-  approved: "running",
-  running: "completed",
-};
-
 /** Like the backend, staff see only the last four digits of a phone and no birth date. */
-/** A local calendar date as YYYY-MM-DD (the clinic's day, not UTC). */
-function localDay(when: Date): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())}`;
-}
-
 function maskFor(user: StoredUser, patient: Patient): Patient {
   if (user.role !== "staff") return patient;
   return { ...patient, phoneNumber: `***-***-${patient.phoneNumber.slice(-4)}`, dateOfBirth: "****-**-**" };
@@ -120,16 +102,91 @@ export function createMockApi(options: { latencyMs?: number } = {}): ApiClient {
   const findCampaign = (campaignId: string) => find(state.campaigns, campaignId, "Campaign");
   const findWorklistItem = (itemId: string) => find(state.worklist, itemId, "Worklist item");
 
-  function moveCampaign(campaignId: string, target: CampaignStatus, user: StoredUser): Campaign {
-    const existing = findCampaign(campaignId);
-    if (NEXT_STATUS[existing.status] !== target) {
-      throw new ApiError(409, `Cannot move from ${existing.status} to ${target}`);
+  /** As the backend's call schedule: the agent's calls on one day (the Agent Call Schedule). */
+  function scheduledCalls(day: string): ScheduledCall[] {
+    currentUser();
+    // As the backend: callbacks with their times, calls already placed, and the next run
+    // that reaches each running campaign's patients not yet called.
+    const from = new Date(`${day}T00:00:00`).getTime();
+    const to = new Date(`${day}T23:59:59.999`).getTime();
+    const now = Date.now();
+    const inRange = (at: string) => new Date(at).getTime() >= from && new Date(at).getTime() <= to;
+    const who = (memberId: string) => {
+      const { campaignId, member } = memberById(memberId);
+      const campaign = findCampaign(campaignId);
+      return {
+        memberId,
+        patientToken: member.patientToken,
+        patientName: patientDetails(member.patientToken).name,
+        campaignId,
+        campaignName: campaign.name,
+      };
+    };
+    const rows: ScheduledCall[] = [];
+    for (const item of state.worklist) {
+      if (item.type !== "callback" || !item.callbackAt || !inRange(item.callbackAt)) continue;
+      const at = new Date(item.callbackAt).getTime();
+      const status =
+        item.status === "resolved"
+          ? (item.resolutionNotes ?? "").startsWith("The voice agent called back")
+            ? "completed"
+            : "cancelled"
+          : now < at
+            ? "scheduled"
+            : now < at + 3_600_000
+              ? "ready"
+              : "missed";
+      rows.push({
+        ...who(item.memberId),
+        scheduledAt: item.callbackAt,
+        callType: "scheduled_callback",
+        status,
+        worklistItemId: item.id,
+        conversationId: null,
+        reason: item.reason,
+      });
     }
-    existing.status = target;
-    if (target === "submitted") existing.sendBackReason = null;
-    if (target === "approved") existing.approvedBy = user.name;
-    audit(user.email, `campaign.${target === "submitted" ? "submit" : target === "approved" ? "approve" : target === "running" ? "start" : "complete"}`, `campaign ${existing.id}`, existing.name);
-    return existing;
+    for (const attempt of state.attempts) {
+      if (!inRange(attempt.attemptedAt)) continue;
+      const earlier = state.attempts.some(
+        (other) => other.memberId === attempt.memberId && other.attemptedAt < attempt.attemptedAt,
+      );
+      rows.push({
+        ...who(attempt.memberId),
+        scheduledAt: attempt.attemptedAt,
+        callType: earlier ? "follow_up_call" : "initial_outreach",
+        status: "completed",
+        worklistItemId: null,
+        conversationId: attempt.conversationId,
+        reason: null,
+      });
+    }
+    // As the backend: each planned call takes the agent's next free 10-minute slot.
+    const nextRun = new Date();
+    nextRun.setHours(nextRun.getHours() + 1, 0, 0, 0);
+    const taken = new Set(rows.map((row) => Math.floor(new Date(row.scheduledAt).getTime() / 600_000)));
+    if (nextRun.getTime() <= to) {
+      for (const campaign of state.campaigns.filter((row) => row.status === "running")) {
+        for (const member of state.members[campaign.id] ?? []) {
+          if (member.status !== "eligible" || member.workflowStatus !== "open") continue;
+          if (state.attempts.some((attempt) => attempt.memberId === member.id)) continue;
+          if (state.worklist.some((item) => item.memberId === member.id && item.type === "callback" && item.status !== "resolved")) continue;
+          while (taken.has(Math.floor(nextRun.getTime() / 600_000))) nextRun.setMinutes(nextRun.getMinutes() + 10);
+          if (nextRun.getTime() > to) break;
+          taken.add(Math.floor(nextRun.getTime() / 600_000));
+          rows.push({
+            ...who(member.id),
+            scheduledAt: nextRun.toISOString(),
+            callType: "initial_outreach",
+            status: "scheduled",
+            worklistItemId: null,
+            conversationId: null,
+            reason: null,
+          });
+        }
+      }
+    }
+    return rows.sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
   }
 
   function checkSchedule(input: CampaignInput): void {
@@ -539,75 +596,10 @@ export function createMockApi(options: { latencyMs?: number } = {}): ApiClient {
         return rebuildMembers(existing, user, patientIds ?? kept);
       }),
 
-    submitCampaign: (campaignId) =>
-      respond(() => {
-        const user = requirePlanner();
-        if (!(state.members[campaignId] ?? []).some((member) => member.status === "eligible")) {
-          throw new ApiError(409, "Build the member list first: nobody is eligible to call");
-        }
-        return moveCampaign(campaignId, "submitted", user);
-      }),
-    approveCampaign: (campaignId) => respond(() => moveCampaign(campaignId, "approved", requireRole("admin"))),
-    startCampaign: (campaignId) =>
-      respond(() => {
-        const user = requirePlanner();
-        if (!(state.members[campaignId] ?? []).some((member) => member.status === "eligible")) {
-          throw new ApiError(409, "Build the member list first: nobody is eligible to call");
-        }
-        return moveCampaign(campaignId, "running", user);
-      }),
-    completeCampaign: (campaignId) => respond(() => moveCampaign(campaignId, "completed", requirePlanner())),
 
-    reopenCampaign: (campaignId, reason) =>
-      respond(() => {
-        const user = requireRole("admin");
-        const existing = findCampaign(campaignId);
-        if (existing.status !== "completed") throw new ApiError(409, "Only a completed campaign can be reopened");
-        if (!reason.trim()) throw new ApiError(422, "Say why the campaign is being reopened");
-        if (existing.endDate < new Date().toISOString().slice(0, 10)) {
-          throw new ApiError(409, "This campaign's dates have ended; create a new campaign instead");
-        }
-        existing.status = "running";
-        audit(user.email, "campaign.reopen", `campaign ${existing.id}`, reason.trim());
-        return existing;
-      }),
 
-    sendBackCampaign: (campaignId, reason) =>
-      respond(() => {
-        const user = requireRole("admin");
-        const existing = findCampaign(campaignId);
-        if (existing.status !== "submitted") throw new ApiError(409, "Only a submitted campaign can be sent back");
-        if (!reason.trim()) throw new ApiError(422, "Say why the campaign is being sent back");
-        existing.status = "draft";
-        existing.sendBackReason = reason.trim();
-        audit(user.email, "campaign.send_back", `campaign ${existing.id}`, reason.trim());
-        return existing;
-      }),
 
-    buildCampaignMembers: (campaignId) =>
-      respond(() => {
-        const user = requirePlanner();
-        const existing = findCampaign(campaignId);
-        if (existing.status !== "draft") {
-          throw new ApiError(409, "The member list is fixed once the campaign is submitted");
-        }
-        rebuildMembers(existing, user);
-        const members = state.members[campaignId] ?? [];
-        const eligible = members.filter((member) => member.status === "eligible").length;
-        return { eligible, excluded: members.length - eligible } satisfies BuildMembersResult;
-      }),
 
-    runCampaignBatch: (campaignId) =>
-      respond((): RunBatchResult => {
-        requirePlanner();
-        const existing = findCampaign(campaignId);
-        if (existing.status !== "running") return { queued: 0, processed: 0, skipped: { campaign_not_running: 1 } };
-        const open = (state.members[campaignId] ?? []).filter(
-          (member) => member.status === "eligible" && member.workflowStatus === "open",
-        );
-        const queued = Math.min(open.length, existing.dailyCallLimit);
-        return { queued, processed: queued, skipped: {} };
-      }),
 
     listCampaignMembers: (campaignId) =>
       respond(() => {
@@ -813,22 +805,6 @@ export function createMockApi(options: { latencyMs?: number } = {}): ApiClient {
         return { added: accepted.length, rejected, remainingCapacity: remainingCapacity(found) };
       }),
 
-    listCallablePatients: (campaignId) =>
-      respond(() => {
-        requirePlanner();
-        const found = findCampaign(campaignId);
-        return (state.members[campaignId] ?? [])
-          .filter((member) => member.status === "eligible" && member.workflowStatus !== "closed")
-          .filter((member) =>
-            state.careGaps.some(
-              (gap) => gap.patientToken === member.patientToken && found.careGapCodes.includes(gap.code) && gap.status === "open",
-            ),
-          )
-          .map((member) => {
-            const patient = find(state.patients, member.patientToken, "Patient");
-            return { patientToken: patient.id, fullName: patient.fullName };
-          });
-      }),
 
     previewCall: (campaignId, patientToken, lines) =>
       respond(() => {
@@ -937,145 +913,9 @@ export function createMockApi(options: { latencyMs?: number } = {}): ApiClient {
         audit(user.email, "patient_call.finish", `conversation ${id}`, outcome);
         return { conversationId: id, outcomeStatus: outcome, summary: `Outcome: ${outcome}.` };
       }),
-
-    getAgentCalendar: (weekStart) =>
-      respond((): AgentCalendar => {
-        currentUser();
-        // As the backend: Mon–Fri, hourly calling slots inside the Settings window; an hour is
-        // used by the calls placed in it and the open callbacks booked into it.
-        const { callingWindowStart, callingWindowEnd, agentCallsPerHour } = state.settings;
-        const [startHour = 0, startMinute = 0] = callingWindowStart.split(":").map(Number);
-        const first = startHour + (startMinute ? 1 : 0);
-        const hours = Array.from({ length: 24 - first }, (_, i) => first + i).filter(
-          (hour) => `${String(hour).padStart(2, "0")}:00` < callingWindowEnd,
-        );
-        const start = new Date(`${weekStart}T00:00:00`);
-        start.setDate(start.getDate() - ((start.getDay() + 6) % 7)); // back to Monday
-        const key = (when: Date) => `${localDay(when)} ${when.getHours()}`;
-        const calls = new Map<string, number>();
-        for (const attempt of state.attempts) {
-          const k = key(new Date(attempt.attemptedAt));
-          calls.set(k, (calls.get(k) ?? 0) + 1);
-        }
-        const callbacks = state.worklist.filter((row) => row.type === "callback" && row.status !== "resolved" && row.callbackAt);
-        const days = Array.from({ length: 5 }, (_, offset) => {
-          const day = new Date(start);
-          day.setDate(start.getDate() + offset);
-          const date = localDay(day);
-          return {
-            date,
-            hours: hours.map((hour) => {
-              const booked = callbacks
-                .filter((row) => key(new Date(row.callbackAt!)) === `${date} ${hour}`)
-                .map((row) => ({
-                  itemId: row.id,
-                  patientToken: row.patientToken,
-                  patientName: row.patientName,
-                  reason: row.reason,
-                  at: row.callbackAt!,
-                }));
-              const placed = calls.get(`${date} ${hour}`) ?? 0;
-              const used = placed + booked.length;
-              return { hour, calls: placed, callbacks: booked, used, free: Math.max(0, agentCallsPerHour - used) };
-            }),
-          };
-        });
-        return { callsPerHour: agentCallsPerHour, hours, days };
-      }),
-
-    getCallSchedule: (filters) =>
-      respond((): ScheduledCall[] => {
-        currentUser();
-        // As the backend: callbacks with their times, calls already placed, and the next run
-        // that reaches each running campaign's patients not yet called.
-        const from = new Date(`${filters.fromDate}T00:00:00`).getTime();
-        const to = new Date(`${filters.toDate}T23:59:59.999`).getTime();
-        const now = Date.now();
-        const inRange = (at: string) => new Date(at).getTime() >= from && new Date(at).getTime() <= to;
-        const who = (memberId: string) => {
-          const { campaignId, member } = memberById(memberId);
-          const campaign = findCampaign(campaignId);
-          return {
-            memberId,
-            patientToken: member.patientToken,
-            patientName: patientDetails(member.patientToken).name,
-            campaignId,
-            campaignName: campaign.name,
-          };
-        };
-        const rows: ScheduledCall[] = [];
-        for (const item of state.worklist) {
-          if (item.type !== "callback" || !item.callbackAt || !inRange(item.callbackAt)) continue;
-          const at = new Date(item.callbackAt).getTime();
-          const status =
-            item.status === "resolved"
-              ? (item.resolutionNotes ?? "").startsWith("The voice agent called back")
-                ? "completed"
-                : "cancelled"
-              : now < at
-                ? "scheduled"
-                : now < at + 3_600_000
-                  ? "ready"
-                  : "missed";
-          rows.push({
-            ...who(item.memberId),
-            scheduledAt: item.callbackAt,
-            callType: "scheduled_callback",
-            status,
-            worklistItemId: item.id,
-            conversationId: null,
-            reason: item.reason,
-          });
-        }
-        for (const attempt of state.attempts) {
-          if (!inRange(attempt.attemptedAt)) continue;
-          const earlier = state.attempts.some(
-            (other) => other.memberId === attempt.memberId && other.attemptedAt < attempt.attemptedAt,
-          );
-          rows.push({
-            ...who(attempt.memberId),
-            scheduledAt: attempt.attemptedAt,
-            callType: earlier ? "follow_up_call" : "initial_outreach",
-            status: "completed",
-            worklistItemId: null,
-            conversationId: attempt.conversationId,
-            reason: null,
-          });
-        }
-        // As the backend: each planned call takes the agent's next free 10-minute slot.
-        const nextRun = new Date();
-        nextRun.setHours(nextRun.getHours() + 1, 0, 0, 0);
-        const taken = new Set(rows.map((row) => Math.floor(new Date(row.scheduledAt).getTime() / 600_000)));
-        if (nextRun.getTime() <= to) {
-          for (const campaign of state.campaigns.filter((row) => row.status === "running")) {
-            for (const member of state.members[campaign.id] ?? []) {
-              if (member.status !== "eligible" || member.workflowStatus !== "open") continue;
-              if (state.attempts.some((attempt) => attempt.memberId === member.id)) continue;
-              if (state.worklist.some((item) => item.memberId === member.id && item.type === "callback" && item.status !== "resolved")) continue;
-              while (taken.has(Math.floor(nextRun.getTime() / 600_000))) nextRun.setMinutes(nextRun.getMinutes() + 10);
-              if (nextRun.getTime() > to) break;
-              taken.add(Math.floor(nextRun.getTime() / 600_000));
-              rows.push({
-                ...who(member.id),
-                scheduledAt: nextRun.toISOString(),
-                callType: "initial_outreach",
-                status: "scheduled",
-                worklistItemId: null,
-                conversationId: null,
-                reason: null,
-              });
-            }
-          }
-        }
-        return rows
-          .filter((row) => !filters.campaignId || row.campaignId === filters.campaignId)
-          .filter((row) => !filters.status || row.status === filters.status)
-          .sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
-      }),
-
     getAgentDay: async (day) => {
       // As the backend: the calling window in 10-minute slots, each free or with its call.
-      const calls = await api.getCallSchedule({ fromDate: day, toDate: day });
+      const calls = scheduledCalls(day);
       const { callingWindowStart, callingWindowEnd } = state.settings;
       const [startHour = 8, startMinute = 0] = callingWindowStart.split(":").map(Number);
       const slots = [];
@@ -1209,15 +1049,6 @@ export function createMockApi(options: { latencyMs?: number } = {}): ApiClient {
           });
       }),
 
-    getWorklistItem: (itemId) =>
-      respond(() => {
-        const user = currentUser();
-        const item = findWorklistItem(itemId);
-        if (user.role === "staff" && item.assignedToId !== user.id) {
-          throw new ApiError(403, "This worklist item is assigned to someone else");
-        }
-        return item;
-      }),
 
     getWorklistAlerts: () =>
       respond((): WorklistAlerts => {

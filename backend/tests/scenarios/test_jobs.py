@@ -11,7 +11,7 @@ from app.jobs import (
     DAILY_CALLS,
     NIGHTLY_CLOSURE,
     is_due,
-    last_run_day,
+    last_run_at,
     parse_run_times,
     run_daily_calls,
     run_nightly_job,
@@ -63,8 +63,13 @@ def test_daily_job_with_nothing_running_does_nothing(db: Session) -> None:
 def test_nightly_job_runs_the_closure_and_logs_it(db: Session) -> None:
     result = run_nightly_job(db)
     db.commit()
-    assert result == {"follow_ups_created": 0, "members_closed": 0, "campaigns_completed": 0}
-    assert last_run_day(db, NIGHTLY_CLOSURE) == datetime.now().astimezone().date()
+    assert result == {
+        "follow_ups_created": 0,
+        "members_closed": 0,
+        "retries_exhausted": 0,
+        "campaigns_completed": 0,
+    }
+    assert last_run_at(db, NIGHTLY_CLOSURE).date() == datetime.now().astimezone().date()
 
 
 def test_nightly_job_completes_running_campaigns_whose_end_date_has_passed(
@@ -104,8 +109,8 @@ def test_nightly_job_completes_running_campaigns_whose_end_date_has_passed(
     assert event.actor_user_id is None  # done by the system, not a person
 
 
-def test_last_run_day_is_empty_before_the_first_run(db: Session) -> None:
-    assert last_run_day(db, DAILY_CALLS) is None
+def test_last_run_is_empty_before_the_first_run(db: Session) -> None:
+    assert last_run_at(db, DAILY_CALLS) is None
 
 
 def test_sample_worklist_adds_open_callbacks_and_follow_ups_once(

@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.core.database import utc_now
+from app.outreach.appointments import available_dates
 from app.outreach.enums import SlotStatus
 from app.outreach.models import AppointmentSlot, PatientCareGap
 from tests.conftest import (
@@ -214,14 +215,10 @@ def test_next_dates_list_the_next_two_days_with_free_slots_and_their_counts(
                 )
             )
     db.commit()
-    found = client.get(
-        f"{API}/appointment-slots/next-dates",
-        params={"care_gap_code": "A1c"},
-        headers=staff_coordinator_headers,
-    ).json()
-    assert found["dates"] == [
-        {"date": first.isoformat(), "available_slot_count": 3},
-        {"date": (first + timedelta(days=2)).isoformat(), "available_slot_count": 2},
+    found = available_dates(db, "hba1c_lab")
+    assert [(row.day, row.count) for row in found] == [
+        (first, 3),
+        (first + timedelta(days=2), 2),
     ]
     times = client.get(
         f"{API}/appointment-slots",

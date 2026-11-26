@@ -347,11 +347,12 @@ Open the item: http://localhost:5181/worklist?item=...
 
 ## 7. How to run it
 
-You need Python 3.12 and Node 22. On the development machine they are on `D:` (see
-`backend/README.md`).
+You need Python 3.12 or newer and Node 22.
 
 **Backend** (in `backend/`):
 ```powershell
+python -m venv .venv                                         # first time only
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt   # first time only
 .\.venv\Scripts\python.exe -m alembic upgrade head          # create or update the database
 .\.venv\Scripts\python.exe -m app.outreach.seed --demo      # first time only: demo users and data
 .\.venv\Scripts\python.exe -m app.outreach.seed --clean     # optional: start campaigns over (see below)
@@ -361,7 +362,7 @@ $env:AGENT_ENGINE = "scripted"                               # the approved-scri
 
 **Frontend** (in `frontend/`):
 ```powershell
-npm install                                                  # first time only
+npm ci                                                       # first time only
 $env:API_PROXY_TARGET = "http://localhost:8011"
 npx vite --port 5181
 ```

@@ -4,8 +4,6 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Protocol
 
-from app.core.config import get_settings
-
 
 @dataclass(frozen=True)
 class OutreachJob:
@@ -23,7 +21,7 @@ class JobQueue(Protocol):
 
 
 class InMemoryJobQueue:
-    """Used in mock mode and tests."""
+    """Holds the queued calls until the worker makes them."""
 
     def __init__(self) -> None:
         self._jobs: deque[OutreachJob] = deque()
@@ -35,20 +33,9 @@ class InMemoryJobQueue:
         return self._jobs.popleft() if self._jobs else None
 
 
-class ServiceBusJobQueue:
-    """Azure Service Bus implementation. Built with the `dev` environment."""
-
-    def publish(self, job: OutreachJob) -> None:
-        raise NotImplementedError("Azure Service Bus publisher is not built yet")
-
-    def receive(self) -> OutreachJob | None:
-        raise NotImplementedError("Azure Service Bus consumer is not built yet")
-
-
 _in_memory_queue = InMemoryJobQueue()
 
 
 def get_job_queue() -> JobQueue:
-    if get_settings().provider_mode == "azure":
-        return ServiceBusJobQueue()
+    """One in-process queue: the calls are made inline, right after they are queued."""
     return _in_memory_queue

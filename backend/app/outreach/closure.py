@@ -2,21 +2,24 @@
 
 from datetime import datetime
 
-from sqlalchemy import exists, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session
 
 from app.core.database import stamp, utc_now
 from app.outreach.enums import (
     AppointmentStatus,
     CareGapStatus,
+    EligibilityStatus,
     WorkflowStatus,
     WorklistItemType,
     WorklistStatus,
 )
 from app.outreach.models import (
     Appointment,
+    Campaign,
     CampaignCareGap,
     CampaignMember,
+    OutreachAttempt,
     PatientCareGap,
     WorklistItem,
 )
@@ -78,9 +81,44 @@ def _close_finished_members(db: Session) -> int:
     return len(members)
 
 
+RETRIES_EXHAUSTED_REASON = "Call attempts used up: reach the patient another way"
+
+
+def _hand_over_exhausted_retries(db: Session) -> int:
+    """Scenario 33: a patient whose call attempts are all used up was skipped by the call gates
+    forever and nobody followed up. Now they are paused and handed to a person once."""
+    attempts = (
+        select(func.count())
+        .select_from(OutreachAttempt)
+        .where(OutreachAttempt.campaign_member_id == CampaignMember.campaign_member_id)
+        .scalar_subquery()
+    )
+    members = db.scalars(
+        select(CampaignMember)
+        .join(Campaign, Campaign.campaign_id == CampaignMember.campaign_id)
+        .where(
+            CampaignMember.workflow_status == WorkflowStatus.OPEN,
+            CampaignMember.eligibility_status == EligibilityStatus.ELIGIBLE,
+            attempts >= Campaign.max_attempts,
+        )
+    ).all()
+    for member in members:
+        member.workflow_status = WorkflowStatus.PAUSED
+        stamp(member, None)
+        create_item(
+            db,
+            None,
+            member.campaign_member_id,
+            WorklistItemType.FOLLOW_UP,
+            RETRIES_EXHAUSTED_REASON,
+        )
+    return len(members)
+
+
 def run_nightly_closure(db: Session, moment: datetime | None = None) -> dict[str, int]:
     moment = moment or utc_now()
     return {
         "follow_ups_created": _queue_unconfirmed_visits(db, moment),
         "members_closed": _close_finished_members(db),
+        "retries_exhausted": _hand_over_exhausted_retries(db),
     }

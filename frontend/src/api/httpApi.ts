@@ -111,27 +111,6 @@ interface WireCampaign {
   send_back_reason: string | null;
 }
 
-interface WireAgentCalendar {
-  calls_per_hour: number;
-  hours: number[];
-  days: {
-    day: string;
-    hours: {
-      hour: number;
-      calls: number;
-      used: number;
-      free: number;
-      callbacks: {
-        worklist_item_id: string;
-        patient_id: string | null;
-        patient_name: string | null;
-        reason: string;
-        callback_at: string;
-      }[];
-    }[];
-  }[];
-}
-
 interface WireEligiblePatient {
   patient_id: string;
   full_name: string;
@@ -1004,20 +983,6 @@ export function createHttpApi(): ApiClient {
       toCampaign(await request<WireCampaign>("POST", `/campaigns/${id(campaignId)}/reject`, { reason })),
     updateCampaign: async (campaignId, input) =>
       toCampaignSaved(await request<WireCampaignSaved>("PATCH", `/campaigns/${id(campaignId)}`, campaignBody(input))),
-    submitCampaign: async (campaignId) =>
-      toCampaign(await request<WireCampaign>("POST", `/campaigns/${id(campaignId)}/submit`)),
-    approveCampaign: async (campaignId) =>
-      toCampaign(await request<WireCampaign>("POST", `/campaigns/${id(campaignId)}/approve`)),
-    sendBackCampaign: async (campaignId, reason) =>
-      toCampaign(await request<WireCampaign>("POST", `/campaigns/${id(campaignId)}/send-back`, { reason })),
-    startCampaign: async (campaignId) =>
-      toCampaign(await request<WireCampaign>("POST", `/campaigns/${id(campaignId)}/start`)),
-    completeCampaign: async (campaignId) =>
-      toCampaign(await request<WireCampaign>("POST", `/campaigns/${id(campaignId)}/complete`)),
-    reopenCampaign: async (campaignId, reason) =>
-      toCampaign(await request<WireCampaign>("POST", `/campaigns/${id(campaignId)}/reopen`, { reason })),
-    buildCampaignMembers: (campaignId) => request("POST", `/campaigns/${id(campaignId)}/build-members`),
-    runCampaignBatch: (campaignId) => request("POST", `/campaigns/${id(campaignId)}/run-batch`),
     listCampaignMembers: async (campaignId) =>
       (await request<WireMember[]>("GET", `/campaigns/${id(campaignId)}/members`)).map(toMember),
     setMemberWorkflow: async (memberId, status) =>
@@ -1071,41 +1036,6 @@ export function createHttpApi(): ApiClient {
           patient_ids: patientIds,
         })
       ).removed,
-    listCallablePatients: async (campaignId) =>
-      (
-        await request<{ patient_id: string; full_name: string }[]>(
-          "GET",
-          `/patient-call/patients${toQuery({ campaign_id: campaignId })}`,
-        )
-      ).map((wire) => ({ patientToken: wire.patient_id, fullName: wire.full_name })),
-    previewCall: async (campaignId, patientToken, lines) => {
-      const wire = await request<{
-        turns: { speaker: "agent" | "patient"; text: string }[];
-        step: string;
-        ended: boolean;
-        verified: boolean;
-        slot_choices: { text: string; reply: string }[];
-        outcome_status: string | null;
-        next_action: string;
-      }>("POST", "/patient-call/preview", { campaign_id: campaignId, patient_id: patientToken, lines });
-      return {
-        turns: wire.turns,
-        step: wire.step,
-        ended: wire.ended,
-        verified: wire.verified,
-        slotChoices: wire.slot_choices,
-        outcomeStatus: wire.outcome_status,
-        nextAction: wire.next_action,
-      };
-    },
-    finishCall: async (campaignId, patientToken, lines) => {
-      const wire = await request<{ conversation_id: string; outcome_status: string | null; summary: string | null }>(
-        "POST",
-        "/patient-call/finish",
-        { campaign_id: campaignId, patient_id: patientToken, lines },
-      );
-      return { conversationId: wire.conversation_id, outcomeStatus: wire.outcome_status, summary: wire.summary };
-    },
     listChatThreads: async (campaignId) =>
       (await request<WireChatThreadRow[]>("GET", `/chat/threads${toQuery({ campaign_id: campaignId })}`)).map(
         toChatThreadRow,
@@ -1120,38 +1050,6 @@ export function createHttpApi(): ApiClient {
       ),
     endChat: async (conversationId) =>
       toChatReply(await request<WireChatReply>("POST", `/chat/conversations/${id(conversationId)}/end`)),
-    getAgentCalendar: async (weekStart) => {
-      const wire = await request<WireAgentCalendar>("GET", `/agent-calendar${toQuery({ week_start: weekStart })}`);
-      return {
-        callsPerHour: wire.calls_per_hour,
-        hours: wire.hours,
-        days: wire.days.map((day) => ({
-          date: day.day,
-          hours: day.hours.map((row) => ({
-            hour: row.hour,
-            calls: row.calls,
-            used: row.used,
-            free: row.free,
-            callbacks: row.callbacks.map((callback) => ({
-              itemId: callback.worklist_item_id,
-              patientToken: callback.patient_id,
-              patientName: callback.patient_name,
-              reason: callback.reason,
-              at: callback.callback_at,
-            })),
-          })),
-        })),
-      };
-    },
-    getCallSchedule: async (filters) => {
-      const query = toQuery({
-        from_date: filters.fromDate,
-        to_date: filters.toDate,
-        campaign_id: filters.campaignId,
-        status: filters.status,
-      });
-      return (await request<WireScheduledCall[]>("GET", `/call-schedule${query}`)).map(toScheduledCall);
-    },
     getAgentDay: async (day) => {
       const wire = await request<{
         day: string;
@@ -1218,7 +1116,6 @@ export function createHttpApi(): ApiClient {
       const query = toQuery({ status: filters.status, page_size: ALL });
       return (await request<WirePage<WireWorklistItem>>("GET", `/worklist${query}`)).items.map(toWorklistItem);
     },
-    getWorklistItem: async (itemId) => toWorklistItem(await request<WireWorklistItem>("GET", `/worklist/${id(itemId)}`)),
     getWorklistAlerts: async () => request<WorklistAlerts>("GET", "/worklist/alerts"),
     listWorklistAssignees: async () =>
       (await request<{ user_id: string; full_name: string; role: AppRole }[]>("GET", "/worklist/assignees")).map(

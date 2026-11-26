@@ -748,8 +748,12 @@ def test_in_chat_the_agent_neither_counts_slots_nor_reads_every_time_out(
     days, times = slot_offers(client, coordinator_headers, running)
     assert [d["availability"] for d in days["dates"]] == ["some times", "a few times"]  # 9 and 2
     assert "available_slot_count" not in days["dates"][0]
-    assert "buttons" in days["next"] and "buttons" in times["next"]
-    assert "do NOT read them out" in times["next"] and "suggested" not in times
+    # The fixed lines name the days (buttons show the rest); the chat never counts slots.
+    assert days["say"] == (
+        "The next open days are Thursday the 10th and Friday the 11th. Which one works for you?"
+    )
+    assert times["say"] == "Here are the open times on Thursday the 10th. Which one would you like?"
+    assert "suggested" not in times
 
 
 def test_on_a_voice_call_the_agent_says_how_busy_each_day_is_and_offers_three_times(
@@ -770,11 +774,16 @@ def test_on_a_voice_call_the_agent_says_how_busy_each_day_is_and_offers_three_ti
     monkeypatch.setattr(RealtimeEngine, "__init__", as_voice)
     many_eye_slots(db)
     days, times = slot_offers(client, coordinator_headers, running)
-    assert (
-        "plenty of times" in days["next"] or days["dates"][0]["availability"] == "plenty of times"
+    assert days["say"] == (
+        "The next open days are Thursday the 10th, with some times, and Friday the 11th, "
+        "with a few times. Which one works for you?"
     )
     assert "Never say a number of slots" in days["next"]
     assert times["suggested"] == ["8:00 AM", "12:00 PM", "4:00 PM"]  # spread over the day
+    assert times["say"] == (
+        "On Thursday the 10th I have 8 in the morning, noon or 4 in the afternoon, and a few other "
+        "times too. Which would you like?"
+    )
     assert len(times["options"]) == 9  # any other time they name can still be booked
 
 

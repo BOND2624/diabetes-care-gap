@@ -41,12 +41,12 @@ def test_a_failed_identity_check_is_retried_after_24_hours_not_dropped(
 def test_the_lock_holds_even_when_retry_spacing_is_shorter(
     db: Session, running: dict[str, object]
 ) -> None:
-    from app.access.system_settings import put_setting
+    from app.access.system_settings import put_settings
     from app.outreach.enums import AppRole
     from tests.conftest import add_user
 
     admin = add_user(db, AppRole.ADMIN)
-    put_setting(db, admin.user_id, "retry_spacing_hours", "2")
+    put_settings(db, admin.user_id, {"retry_spacing_hours": "2"})
     simulate(db, running, ("yes this is me", *[WRONG_IDENTITY] * 3))
     campaign = db.get(Campaign, running["campaign_id"])
     later = utc_now() + timedelta(hours=3)

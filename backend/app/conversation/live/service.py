@@ -35,6 +35,7 @@ from app.core.config import get_settings
 from app.core.database import stamp, utc_now
 from app.core.errors import ApiError, not_found
 from app.outreach import calls
+from app.outreach.batches import PERSON_CALLBACK_PREFIX
 from app.outreach.call_gates import campaign_block_reason, member_block_reason
 from app.outreach.enums import (
     CampaignStatus,
@@ -96,10 +97,6 @@ class LiveCall:
 
 _calls: dict[str, LiveCall] = {}
 _registry = threading.Lock()
-
-
-def live_call(conversation_id: str) -> LiveCall | None:
-    return _calls.get(conversation_id)
 
 
 def live_call_for_member(campaign_member_id: str) -> LiveCall | None:
@@ -313,6 +310,8 @@ def _take_due_callback(db: Session, actor_id: str | None, member: CampaignMember
     if member.workflow_status is not WorkflowStatus.PAUSED:
         return
     for item in open_items(db, member.campaign_member_id):
+        if item.reason.startswith(PERSON_CALLBACK_PREFIX):
+            continue  # a PERSON owes this patient a call (the time limit): the chat doesn't make it
         item.status = WorklistStatus.RESOLVED
         item.resolution_notes = AGENT_CALLED_BACK
         stamp(item, actor_id)

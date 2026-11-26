@@ -19,6 +19,7 @@ import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.conversation.live import runtime
@@ -59,7 +60,7 @@ from app.voice_agent.realtime.session import RealtimeAgentSession
 from app.voice_agent.record_audit import audit_record
 from app.voice_agent.safety_messages import SafetyMessages
 from app.voice_agent.safety_monitor import SafetyMonitor
-from app.voice_agent.scheduling import SlotUnavailableError
+from app.voice_agent.scheduling import AlreadyBookedError, SlotUnavailableError
 from app.voice_agent.summary import build_call_summary
 from app.voice_agent.tools import TOOL_DEFINITIONS, CallToolkit
 from app.voice_agent.zones import as_zone
@@ -86,6 +87,7 @@ ESCALATION_CODE: dict[EscalationReason, str] = {
     EscalationReason.RECORD_NEEDS_REVIEW: "ESCALATE_RECORD_REVIEW",
     EscalationReason.CALLBACK_AFTER_CAMPAIGN: "ESCALATE_SCHEDULER",
     EscalationReason.CALLBACK_OUTSIDE_HOURS: "ESCALATE_SCHEDULER",
+    EscalationReason.VISIT_CHANGE: "ESCALATE_SCHEDULER",
 }
 # The flag a transcript line gets when the patient's words caused this escalation.
 TURN_FLAG: dict[EscalationReason, SafetyFlag] = {
@@ -101,6 +103,8 @@ ESCALATED_HEADLINE: list[tuple[EscalationReason, str, str]] = [
     (EscalationReason.HUMAN_REQUESTED, "TRANSFERRED_HUMAN", "Warm transfer"),
     (EscalationReason.BARRIER_SUPPORT, "HUMAN_CALLBACK_SCHEDULED",
      "Care navigator calls back to help with the barrier"),
+    (EscalationReason.VISIT_CHANGE, "HUMAN_CALLBACK_SCHEDULED",
+     "Scheduling team calls to cancel or move the visit"),
 ]
 HANDED_TO_PERSON = {
     EscalationReason.SAFETY_CONCERN,
@@ -151,10 +155,13 @@ class AppointmentBook:
             return []
         start, end = self._context.campaign_dates
         earliest = now + timedelta(hours=self._clinic.min_lead_hours)
-        rows = appointments.list_slots(
-            db, None, SlotStatus.AVAILABLE,
-            from_date=max(start, appointments.first_bookable_day()), to_date=end, service=service,
-        )
+        # A savepoint: if the slot tables fail, only this lookup is undone, not the whole call.
+        with db.begin_nested():
+            rows = appointments.list_slots(
+                db, None, SlotStatus.AVAILABLE,
+                from_date=max(start, appointments.first_bookable_day()), to_date=end,
+                service=service,
+            )
         found = []
         for row in rows:
             slot = self._agent_slot(row, care_gap)
@@ -174,16 +181,21 @@ class AppointmentBook:
             appointments.change_status(db, None, appointment_id, AppointmentStatus.CANCELLED)
             del self._booked[old_slot_id]
         try:
-            appointment = appointments.book(db, None, BookingRequest(
-                campaign_member_id=self._context.campaign_member_id,
-                care_gap_id=self._context.care_gap_id,
-                slot_id=slot_id,
-                visit_mode=VisitMode.IN_PERSON,
-                conversation_id=self._context.conversation_id,
-            ))
+            with db.begin_nested():  # a failed booking undoes only itself
+                appointment = appointments.book(db, None, BookingRequest(
+                    campaign_member_id=self._context.campaign_member_id,
+                    care_gap_id=self._context.care_gap_id,
+                    slot_id=slot_id,
+                    visit_mode=VisitMode.IN_PERSON,
+                    conversation_id=self._context.conversation_id,
+                ))
         except ApiError as error:
             for old_slot_id, _ in previous:  # keep what the patient had
                 self._rebook(db, old_slot_id)
+            if error.code == "duplicate_appointment":
+                # Booked meanwhile outside this call (e.g. by staff): not "slot taken", and
+                # never booked again.
+                raise AlreadyBookedError(self.existing_appointment()) from error
             raise SlotUnavailableError(slot_id) from error
         self._booked[slot_id] = appointment.appointment_id
         row = db.get(AppointmentSlot, slot_id)
@@ -198,6 +210,21 @@ class AppointmentBook:
             self._booked[slot_id] = appointment.appointment_id
         except ApiError:
             pass
+
+    def existing_appointment(self) -> AgentSlot | None:
+        """An active visit for this care gap booked outside this call (staff, another campaign)."""
+        db = self._session()
+        booked_here = set(self._booked.values())
+        row = db.scalar(
+            select(Appointment).where(
+                Appointment.care_gap_id == self._context.care_gap_id,
+                Appointment.status.in_(appointments.ACTIVE_STATUSES),
+            ).order_by(Appointment.appointment_start)
+        )
+        if row is None or row.appointment_id in booked_here:
+            return None
+        slot = db.get(AppointmentSlot, row.slot_id)
+        return self._agent_slot(slot, agent_care_gap(self._context.care_gap_code)) if slot else None
 
     def release(self, slot_id: str, patient_token: str, call_id: str) -> None:
         appointment_id = self._booked.pop(slot_id, None)
@@ -270,7 +297,7 @@ class RealtimeEngine:
         self.toolkit = CallToolkit(
             patient, self._care_gap, self.record, self.book, settings.care_team_phone,
             call_id=context.conversation_id, clock=self._clock, callback_hours=hours,
-            clinic=settings.clinic, messages=messages,
+            clinic=settings.clinic, messages=messages, organization_name=settings.organization_name,
         )
         self.session = RealtimeAgentSession(
             channel=self.channel,
@@ -444,6 +471,14 @@ class RealtimeEngine:
         if disposition is Disposition.APPOINTMENT_SCHEDULED and record.appointment:
             # The booking already wrote APPT_BOOKED as the headline.
             return [], OutcomeStatus.APPOINTMENT_SCHEDULED, "Send reminders"
+        if disposition is Disposition.APPOINTMENT_SCHEDULED and record.existing_appointment:
+            # Already booked outside this call: nothing new was booked, the visit is pending.
+            return ([RecordedOutcome("GAP_APPT_PENDING", True, links_care_gap=True,
+                                     next_action="Send reminders")],
+                    OutcomeStatus.APPOINTMENT_SCHEDULED, "Send reminders")
+        if disposition is Disposition.CALLBACK_REQUESTED and record.no_capacity:
+            return one("NO_CAPACITY_CALLBACK", OutcomeStatus.CALLBACK_REQUESTED,
+                       "Scheduler to call back when a time opens")
         if disposition is Disposition.COMPLETED:
             return one("SELF_REPORT_PENDING_VERIFICATION", OutcomeStatus.COMPLETED,
                        "Retrieve records to verify completion")
@@ -455,7 +490,19 @@ class RealtimeEngine:
         if disposition is Disposition.FAILED_VERIFICATION:
             return one("VERIFICATION_FAILED", OutcomeStatus.VERIFICATION_FAILED,
                        "Lock outreach for 24 hours")
+        if record.ended_for_abuse:
+            return one("ABUSIVE_CALL_ENDED", OutcomeStatus.ESCALATED,
+                       "A person decides whether to call again",
+                       [RecordedOutcome("ESCALATE_CARE_COORDINATOR",
+                                        next_action="Review the call before any further call")])
         if disposition is Disposition.UNREACHABLE:
+            if record.greeting_result == "identity_declined":
+                return one("IDENTITY_DECLINED", OutcomeStatus.UNREACHABLE, "Retry later")
+            if record.greeting_result == "voicemail":
+                return one("MACHINE_DETECTED_NO_MESSAGE", OutcomeStatus.UNREACHABLE, "Retry queue")
+            if record.greeting_result == "busy":
+                return one("BUSY", OutcomeStatus.UNREACHABLE,
+                           "Retry later: the patient could not talk")
             return one("THIRD_PARTY_NO_CONTACT", OutcomeStatus.UNREACHABLE, "Retry later")
         if disposition is Disposition.SERVICE_FAILURE:
             return one("SYSTEM_FAILURE", OutcomeStatus.ESCALATED, "Team member to call back",

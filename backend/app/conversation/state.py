@@ -56,6 +56,10 @@ class CallState:
     patient: PatientContext
     step: CallStep = CallStep.GREETING
     failed_verifications: int = 0
+    # The greeting: a busy caller was asked once when suits them (never pushed for a date of birth).
+    asked_for_better_time: bool = False
+    identity_refused: bool = False  # the caller wouldn't give a date of birth once (explained)
+    abuse_warned: bool = False  # one warning before a call is ended for abusive language
     unclear_purpose_answers: int = 0
     verified: bool = False
     question_index: int = 0

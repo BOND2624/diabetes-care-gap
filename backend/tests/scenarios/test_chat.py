@@ -363,17 +363,13 @@ def use_fake_model(script: list[list]) -> FakeRealtimeModel:
     return model
 
 
-def test_realtime_agent_escalation_is_saved_live_and_closes_the_call(
+def test_realtime_agent_clinical_question_gets_the_nurse_line_and_the_call_goes_on(
     client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
 ) -> None:
     use_fake_model([
         ASK_DOB, VERIFY, PURPOSE,
-        [Tool("escalate_to_human", {"reason": "clinical_question",
-                                    "details": "Asks about sugar 300",
-                                    "transfer_now": False,
-                                    "patient_words": "is my blood sugar of 300 bad"})],
-        [Say("I can't give medical advice, but a nurse will call you today. Goodbye."),
-         Tool("end_call")],
+        # The code answered the medical question itself: the model's next reply is to "goodbye".
+        [Say("Okay. Thanks so much, Alex. Take care, goodbye."), Tool("end_call")],
     ])
     started = start(client, coordinator_headers, running)
     conversation_id = started["conversation_id"]
@@ -382,9 +378,14 @@ def test_realtime_agent_escalation_is_saved_live_and_closes_the_call(
     say(client, coordinator_headers, conversation_id, "Yes, speaking")
     verified = say(client, coordinator_headers, conversation_id, "May 17th 1960")
     assert verified["thread"]["conversations"][-1]["verified"] is True
-    last = say(client, coordinator_headers, conversation_id, "is my blood sugar of 300 bad")
+    answered = say(client, coordinator_headers, conversation_id, "is my blood sugar of 300 bad")
+    assert answered["ended"] is False
+    assert answered["replies"] == [
+        "That's a good question for a nurse. I can't give medical advice, but a nurse from your "
+        "care team will call you back about it. Got a minute?"
+    ]
+    last = say(client, coordinator_headers, conversation_id, "no thanks, goodbye")
     assert last["ended"] is True
-    assert any("nurse" in r for r in last["replies"])
 
     conversation = db.get(Conversation, conversation_id)
     assert conversation.outcome_status is OutcomeStatus.ESCALATED
@@ -394,7 +395,7 @@ def test_realtime_agent_escalation_is_saved_live_and_closes_the_call(
     [item] = db.scalars(select(WorklistItem)).all()
     assert item.item_type is WorklistItemType.ESCALATION
     turns = last["thread"]["conversations"][-1]["turns"]
-    assert [t["safety_flag"] for t in turns][-1] == "clinical"
+    assert [t["safety_flag"] for t in turns][-2:] == ["clinical", "none"]
     assert "1960" not in " ".join(t["patient_utterance"] or "" for t in turns)  # DOB redacted
 
 

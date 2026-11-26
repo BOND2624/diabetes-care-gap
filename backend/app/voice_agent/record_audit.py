@@ -29,9 +29,9 @@ def audit_record(record: CallRecord) -> list[str]:
     # one outcome per call
     if record.appointment and result not in _OUTCOMES_THAT_ALLOW_A_BOOKING:
         problems.append(f"an appointment is booked but the result is '{result}'")
-    if result == Disposition.APPOINTMENT_SCHEDULED and not record.appointment:
+    if result == Disposition.APPOINTMENT_SCHEDULED and not (record.appointment or record.existing_appointment):
         problems.append("the result is 'appointment scheduled' but no appointment is booked")
-    if result == Disposition.CALLBACK_REQUESTED and not record.callback:
+    if result == Disposition.CALLBACK_REQUESTED and not (record.callback or record.no_capacity):
         problems.append("the result is 'callback requested' but no callback time is recorded")
     if record.appointment and record.callback:
         problems.append("both an appointment and a callback are recorded")

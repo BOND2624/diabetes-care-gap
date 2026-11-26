@@ -1,10 +1,17 @@
 import type { ApiClient } from "../client";
 import { ApiError } from "../http";
-import type { ChatChoice, ChatConversation, ChatReply, ChatThread, ChatThreadRow } from "../types";
+import type { CallPreview, ChatChoice, ChatConversation, ChatReply, ChatThread, ChatThreadRow, SavedCall } from "../types";
 import type { MockState } from "./seedData";
 
 type ChatMethods = "listChatThreads" | "getChatThread" | "startChat" | "sendChatMessage" | "endChat";
-export type BaseMockApi = Omit<ApiClient, ChatMethods>;
+/** The mock's own call engine (not part of ApiClient): the offline Chat runs on it. */
+export interface MockCallEngine {
+  /** The agent's replies to what the patient has said so far (not saved). */
+  previewCall(campaignId: string, patientToken: string, lines: string[]): Promise<CallPreview>;
+  /** Saves the call like a phone call the agent made. */
+  finishCall(campaignId: string, patientToken: string, lines: string[]): Promise<SavedCall>;
+}
+export type BaseMockApi = Omit<ApiClient, ChatMethods> & MockCallEngine;
 
 interface LiveChat {
   conversationId: string;
@@ -15,8 +22,7 @@ interface LiveChat {
 }
 
 /**
- * The Chat screen offline (tests, demos without a backend). It reuses the mock's Patient call
- * logic: the agent's replies come from previewCall, and the end of a chat is saved with finishCall,
+ * The Chat screen offline (tests, demos without a backend). It runs on the mock's call engine: the agent's replies come from previewCall, and the end of a chat is saved with finishCall,
  * so the conversation, booking, worklist item and audit appear in the other mock screens.
  */
 export function createMockChat(api: BaseMockApi, state: MockState): Pick<ApiClient, ChatMethods> {

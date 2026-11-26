@@ -36,6 +36,14 @@ class CallRecord:
     escalation_words: dict[str, str] = field(default_factory=dict) # reason -> the patient's words behind it
     appointment: AppointmentSlot | None = None
     callback: CallbackRequest | None = None
+    # How the call ended before identity was checked: "voicemail", "busy" or "identity_declined".
+    greeting_result: str | None = None
+    # The call was ended after abusive language (one warning) or a threat: a person decides what next.
+    ended_for_abuse: bool = False
+    # A visit for this care gap already booked outside this call (e.g. by staff): nothing to book.
+    existing_appointment: AppointmentSlot | None = None
+    # No free appointment at all: the scheduling team calls the patient back when one opens.
+    no_capacity: bool = False
     transcript: list[TranscriptEntry] = field(default_factory=list)
     tools_called: list[str] = field(default_factory=list)
     safety_interventions: list[str] = field(default_factory=list)

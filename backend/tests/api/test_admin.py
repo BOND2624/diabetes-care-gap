@@ -73,7 +73,7 @@ def test_settings_defaults_then_update(client: TestClient, admin_headers: dict[s
     before = client.get(f"{API}/settings", headers=admin_headers).json()
     assert {"setting_key": "max_attempts", "setting_value": "3"} in before
 
-    client.put(f"{API}/settings/max_attempts", json={"setting_value": "5"}, headers=admin_headers)
+    client.put(f"{API}/settings", json={"values": {"max_attempts": "5"}}, headers=admin_headers)
     after = client.get(f"{API}/settings", headers=admin_headers).json()
     assert {"setting_key": "max_attempts", "setting_value": "5"} in after
 
@@ -81,29 +81,6 @@ def test_settings_defaults_then_update(client: TestClient, admin_headers: dict[s
 def test_audit_log_has_no_write_routes(client: TestClient, admin_headers: dict[str, str]) -> None:
     assert client.post(f"{API}/audit-events", headers=admin_headers).status_code == 405
     assert client.delete(f"{API}/audit-events", headers=admin_headers).status_code == 405
-
-
-def test_outcome_codes_filter_by_category(
-    client: TestClient, staff_headers: dict[str, str]
-) -> None:
-    response = client.get(
-        f"{API}/call-outcome-codes", params={"category": "barrier"}, headers=staff_headers
-    )
-    codes = [row["outcome_code"] for row in response.json()]
-    assert "BARRIER_TRANSPORTATION" in codes
-    assert "APPT_BOOKED" not in codes
-
-
-def test_roles_list_offers_all_four_roles_for_the_invite_dropdown(
-    client: TestClient, admin_headers: dict[str, str]
-) -> None:
-    roles = client.get(f"{API}/users/roles", headers=admin_headers).json()
-    assert [role["value"] for role in roles] == [
-        "admin",
-        "staff_coordinator",
-        "campaign_coordinator",
-        "staff",
-    ]
 
 
 @pytest.mark.parametrize("role", list(AppRole))

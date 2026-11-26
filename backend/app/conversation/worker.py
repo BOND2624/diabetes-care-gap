@@ -180,7 +180,7 @@ def drain_queue(
     choose_script: ScriptChooser | None = None,
     moment: datetime | None = None,
 ) -> int:
-    """Mock mode runs calls inline. On Azure the worker is a separate Service Bus consumer."""
+    """Makes every queued call, one after another."""
     processed = 0
     while (job := queue.receive()) is not None:
         if process_job(db, job, pack, dialer, choose_script, moment) is not None:

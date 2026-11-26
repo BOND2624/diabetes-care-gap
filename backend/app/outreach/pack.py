@@ -33,7 +33,6 @@ class DomainPack:
     scripts: dict[str, dict[str, str]]  # language -> script key -> approved text
     gap_plain_words: dict[str, dict[str, str]]  # language -> code -> spoken name
     question_keys: tuple[str, ...]  # script keys, asked in order
-    safety_phrases: dict[str, tuple[str, ...]]  # trigger -> lowercase phrases
     synthetic_patients: Callable[[], list[dict[str, Any]]]
     synthetic_slots: Callable[[], list[dict[str, Any]]]
     simulated_calls: tuple[tuple[str, ...], ...]  # patient lines used in mock mode

@@ -162,59 +162,42 @@ describe("mock API users", () => {
 });
 
 describe("mock API campaigns", () => {
-  it("follows draft, submitted, approved", async () => {
+  it("creates a draft that the Admin approves, which starts it", async () => {
     const api = createMockApi();
     await signInAs(api, "planner@example.test");
     const { campaign: draft } = await api.createCampaign(CAMPAIGN_INPUT);
     expect(draft.status).toBe("draft");
 
-    // Created with its member list (as the backend), so it can be submitted straight away.
-    const submitted = await api.submitCampaign(draft.id);
-    expect(submitted.status).toBe("submitted");
-    // The list the Admin approves is fixed from here on.
-    await expect(api.buildCampaignMembers(draft.id)).rejects.toMatchObject({ status: 409 });
-
     await signInAs(api, "admin@example.test");
-    const approved = await api.approveCampaign(draft.id);
-    expect(approved.status).toBe("approved");
+    const running = await api.approveAndStartCampaign(draft.id);
+    expect(running).toMatchObject({ status: "running", sendBackReason: null });
   });
 
-  it("stops a coordinator from approving or sending back", async () => {
+  it("stops a coordinator from approving or rejecting", async () => {
     const api = createMockApi();
     await signInAs(api, "planner@example.test");
 
-    await expect(api.approveCampaign("c-2")).rejects.toMatchObject({ status: 403 });
-    await expect(api.sendBackCampaign("c-2", "No")).rejects.toMatchObject({ status: 403 });
+    await expect(api.approveAndStartCampaign("c-2")).rejects.toMatchObject({ status: 403 });
+    await expect(api.rejectCampaign("c-2", "No")).rejects.toMatchObject({ status: 403 });
   });
 
   it("refuses changes that do not fit the current status with 409", async () => {
     const api = createMockApi();
     await signInAs(api, "admin@example.test");
 
-    await expect(api.approveCampaign("c-3")).rejects.toMatchObject({ status: 409 }); // draft
+    await expect(api.approveAndStartCampaign("c-1")).rejects.toMatchObject({ status: 409 }); // running
     await expect(api.updateCampaign("c-1", CAMPAIGN_INPUT)).rejects.toMatchObject({ status: 409 }); // running
-    await expect(api.submitCampaign("c-2")).rejects.toMatchObject({ status: 409 }); // already submitted
   });
 
-  it("requires a reason to send back and stores it", async () => {
+  it("requires a reason to reject and stores it", async () => {
     const api = createMockApi();
     await signInAs(api, "admin@example.test");
 
-    await expect(api.sendBackCampaign("c-2", "   ")).rejects.toMatchObject({ status: 422 });
-    const sentBack = await api.sendBackCampaign("c-2", "Window too early");
+    await expect(api.rejectCampaign("c-2", "   ")).rejects.toMatchObject({ status: 422 });
+    const rejected = await api.rejectCampaign("c-2", "Window too early");
 
-    // The database has no "sent back" status: the campaign returns to draft with a reason.
-    expect(sentBack).toMatchObject({ status: "draft", sendBackReason: "Window too early" });
-  });
-
-  it("clears the send-back reason when the campaign is submitted again", async () => {
-    const api = createMockApi();
-    await signInAs(api, "planner@example.test");
-
-    await api.buildCampaignMembers("c-4"); // a sent-back draft can have its list rebuilt
-    const resubmitted = await api.submitCampaign("c-4");
-
-    expect(resubmitted).toMatchObject({ status: "submitted", sendBackReason: null });
+    // There is no "rejected" status: the campaign returns to draft with the reason.
+    expect(rejected).toMatchObject({ status: "draft", sendBackReason: "Window too early" });
   });
 
   it("returns 404 for an unknown campaign", async () => {

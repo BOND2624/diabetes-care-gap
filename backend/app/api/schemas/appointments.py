@@ -23,37 +23,6 @@ class SlotOut(OrmModel):
     care_gap_code: str | None = None  # which test or visit was booked (e.g. A1c)
 
 
-class AgentCallbackOut(BaseModel):
-    """A callback booked in the agent's calendar (an open callback worklist item)."""
-
-    worklist_item_id: str
-    patient_id: str | None  # the MRN
-    patient_name: str | None
-    reason: str
-    callback_at: UtcDateTime
-
-
-class AgentHourOut(BaseModel):
-    hour: int  # 9 means 09:00-10:00, clinic time
-    calls: int  # calls the agent already placed in this hour
-    callbacks: list[AgentCallbackOut]
-    used: int  # calls + callbacks
-    free: int  # what is left of the hour's limit
-
-
-class AgentDayOut(BaseModel):
-    day: date
-    hours: list[AgentHourOut]
-
-
-class AgentCalendarOut(BaseModel):
-    """The voice agent's calling calendar for one week (Monday to Friday)."""
-
-    calls_per_hour: int
-    hours: list[int]
-    days: list[AgentDayOut]
-
-
 class SlotCreate(BaseModel):
     appointment_date: date
     start_time: time
@@ -126,15 +95,3 @@ class AgentDayScheduleOut(BaseModel):
     day: date
     slot_minutes: int  # 15: the agent makes one call per slot
     slots: list[AgentSlotOut]
-
-
-class DateAvailabilityOut(BaseModel):
-    date: date
-    available_slot_count: int
-
-
-class NextDatesOut(BaseModel):
-    """The next days with a free slot for a care gap, each with how many are free."""
-
-    care_gap_code: str
-    dates: list[DateAvailabilityOut]

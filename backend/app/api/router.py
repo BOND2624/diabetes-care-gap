@@ -13,7 +13,6 @@ from app.api.routers import (
     dashboard,
     lookups,
     outreach,
-    patient_call,
     patients,
     settings,
     users,
@@ -42,7 +41,6 @@ for area in (
     worklist,
     appointments,
     dashboard,
-    patient_call,
     chat,
 ):
     api_router.include_router(

@@ -140,12 +140,6 @@ function wireFor(method: string, url: string): unknown {
   }
   if (path === "/api/v1/worklist") return page([WIRE_WORKLIST]);
   if (path === "/api/v1/worklist/assignees") return [{ user_id: "u1", full_name: "Sam Staff", role: "staff" }];
-  if (path === "/api/v1/agent-calendar") return { calls_per_hour: 10, hours: [9], days: [] };
-  if (path === "/api/v1/patient-call/patients") return [{ patient_id: "MRN-001", full_name: "Alex Lee" }];
-  if (path === "/api/v1/patient-call/preview") {
-    return { turns: [], step: "greeting", ended: false, verified: false, slot_choices: [], outcome_status: null, next_action: "" };
-  }
-  if (path === "/api/v1/patient-call/finish") return { conversation_id: "cv1", outcome_status: null, summary: null };
   if (path.startsWith("/api/v1/worklist/")) return WIRE_WORKLIST;
   if (path === "/api/v1/appointments" && method === "GET") return [WIRE_APPOINTMENT];
   if (path.startsWith("/api/v1/appointments")) return WIRE_APPOINTMENT;
@@ -230,13 +224,6 @@ describe("createHttpApi", () => {
       [() => api.getCampaign("c1"), "GET", "/api/v1/campaigns/c1"],
       [() => api.createCampaign(campaign), "POST", "/api/v1/campaigns"],
       [() => api.updateCampaign("c1", campaign), "PATCH", "/api/v1/campaigns/c1"],
-      [() => api.submitCampaign("c1"), "POST", "/api/v1/campaigns/c1/submit"],
-      [() => api.approveCampaign("c1"), "POST", "/api/v1/campaigns/c1/approve"],
-      [() => api.sendBackCampaign("c1", "why"), "POST", "/api/v1/campaigns/c1/send-back"],
-      [() => api.startCampaign("c1"), "POST", "/api/v1/campaigns/c1/start"],
-      [() => api.completeCampaign("c1"), "POST", "/api/v1/campaigns/c1/complete"],
-      [() => api.buildCampaignMembers("c1"), "POST", "/api/v1/campaigns/c1/build-members"],
-      [() => api.runCampaignBatch("c1"), "POST", "/api/v1/campaigns/c1/run-batch"],
       [() => api.listCampaignMembers("c1"), "GET", "/api/v1/campaigns/c1/members"],
       [() => api.setMemberWorkflow("m1", "paused"), "PATCH", "/api/v1/campaign-members/m1"],
       [() => api.listPatients({ page: 2 }), "GET", "/api/v1/patients?page=2&page_size=25"],
@@ -248,10 +235,6 @@ describe("createHttpApi", () => {
       [() => api.getConversation("cv1"), "GET", "/api/v1/conversations/cv1"],
       [() => api.listWorklist({}), "GET", "/api/v1/worklist?page_size=200"],
       [() => api.listWorklistAssignees(), "GET", "/api/v1/worklist/assignees"],
-      [() => api.getAgentCalendar("2030-01-07"), "GET", "/api/v1/agent-calendar?week_start=2030-01-07"],
-      [() => api.listCallablePatients("c1"), "GET", "/api/v1/patient-call/patients?campaign_id=c1"],
-      [() => api.previewCall("c1", "MRN-001", ["yes"]), "POST", "/api/v1/patient-call/preview"],
-      [() => api.finishCall("c1", "MRN-001", ["yes"]), "POST", "/api/v1/patient-call/finish"],
       [() => api.assignWorklistItem("w1", "u1"), "POST", "/api/v1/worklist/w1/assign"],
       [() => api.setWorklistCallback("w1", "t"), "PATCH", "/api/v1/worklist/w1"],
       [() => api.resolveWorklistItem("w1", "done"), "POST", "/api/v1/worklist/w1/resolve"],

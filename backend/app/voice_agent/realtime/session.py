@@ -49,6 +49,8 @@ _MAX_REPHRASES = 2
 _REPEAT_OVERLAP = 0.66
 _MIN_WORDS_FOR_REPEAT = 3
 _EXPECTED_ERROR_CODES = {"response_cancel_not_active", "conversation_already_has_active_response"}
+# Code answered the caller (not a safety override): the model is told what was said and carries on.
+_CALL_SYSTEM_KINDS = {InterventionKind.GREETING, InterventionKind.CONDUCT}
 
 # A farewell that ends the call. Stricter than the toolkit's goodbye check: "let me take care of this"
 # or "have a good one" mid-sentence must not hang up on the patient.
@@ -152,12 +154,34 @@ class RealtimeAgentSession:
         self._said_goodbye = False
         await self._log_line(Speaker.PATIENT, text)
         self._waiting_since = time.perf_counter()
-        intervention = self._monitor.check_patient(text)
+        # Safety first (an emergency always wins), then the greeting gate (busy, someone else, voicemail).
+        intervention = (self._monitor.check_patient(text) or self._greeting_intervention(text)
+                        or self._conduct_intervention(text))
         if intervention:
+            if not intervention.end_call or intervention.kind in _CALL_SYSTEM_KINDS:
+                # The model keeps the whole conversation, so it knows what the patient said and was told.
+                await self._model.send(protocol.user_text(text))
             await self._intervene(intervention)
             return
         await self._model.send(protocol.user_text(text))
         await self._start_response()
+
+    def _greeting_intervention(self, text: str) -> Intervention | None:
+        answer = self._toolkit.greeting_gate(text)
+        if answer is None:
+            return None
+        line, end_call = answer
+        self._record.safety_interventions.append(InterventionKind.GREETING.value)
+        return Intervention(InterventionKind.GREETING, line, end_call=end_call)
+
+    def _conduct_intervention(self, text: str) -> Intervention | None:
+        """Won't give a date of birth, "is this a scam?", cancel or move a visit, abuse: code answers."""
+        answer = self._toolkit.conduct_gate(text)
+        if answer is None:
+            return None
+        line, end_call = answer
+        self._record.safety_interventions.append(InterventionKind.CONDUCT.value)
+        return Intervention(InterventionKind.CONDUCT, line, end_call=end_call)
 
     # ------------------------------------------------------------------ model -> patient
     async def _pump_model_to_patient(self) -> None:
@@ -256,6 +280,17 @@ class RealtimeAgentSession:
         if intervention:
             await self._intervene(intervention, blocked_text=text)
             return
+        repeat = self._toolkit.repeated_question(text)
+        if repeat and self._rephrases < _MAX_REPHRASES:
+            # Asking again what the patient already answered ("Did you know it was due?" twice). Past the
+            # rephrase limit the reply goes through, so the call is never stuck.
+            question, answer = repeat
+            self._record.safety_interventions.append(InterventionKind.REPEATED_QUESTION.value)
+            await self._intervene(Intervention(
+                InterventionKind.REPEATED_QUESTION, text, end_call=False, rephrase=True,
+                reason=f"it asked \"{question}\" again, but the patient already answered: \"{answer}\". Don't ask "
+                       f"it again: take their answer and go on to the next question of the call"), blocked_text=text)
+            return
         if text:
             self._reply_parts.append(text)
 
@@ -276,7 +311,8 @@ class RealtimeAgentSession:
     async def _on_patient_transcript(self, text: str) -> None:
         """Audio mode: the model's transcript of what the patient just said."""
         await self._log_line(Speaker.PATIENT, text)
-        intervention = self._monitor.check_patient(text)
+        intervention = (self._monitor.check_patient(text) or self._greeting_intervention(text)
+                        or self._conduct_intervention(text))
         if intervention:
             await self._intervene(intervention)
 
@@ -302,6 +338,13 @@ class RealtimeAgentSession:
             await self._resolve(intervention)
             return
 
+        forced = self._toolkit.take_forced_line()
+        if forced:
+            # A tool decided the exact words (the nurse line, the emergency line): the model's own text from
+            # this response is dropped, so the patient hears the approved wording only.
+            await self._say_forced_line(*forced)
+            return
+
         await self._send_reply(ending=self._toolkit.pending_control is not None,
                                answer_follows=self._tool_results_pending and not self._toolkit.pending_control)
         if self._delivering:                           # our fixed line has been spoken
@@ -320,6 +363,18 @@ class RealtimeAgentSession:
             await self._nudge()                        # never hand the turn back in silence
         else:
             await self._channel.agent_turn_finished()
+
+    async def _say_forced_line(self, line: str, end_call: bool) -> None:
+        self._reply_parts = []
+        self._tool_results_pending = False
+        if end_call:
+            self._toolkit.pending_control = None
+        kind = InterventionKind.EMERGENCY if end_call else InterventionKind.CLINICAL
+        self._record.safety_interventions.append(kind.value)
+        await self._model.send(protocol.system_note(
+            f"Safety system: the patient was told \"{line}\". Do not repeat or contradict this, and never give "
+            f"medical advice."))
+        await self._deliver(Intervention(kind, line, end_call=end_call))
 
     async def _nudge(self) -> None:
         """The model finished without a word for the patient. Ask it to continue; after a few tries the code
@@ -347,6 +402,11 @@ class RealtimeAgentSession:
                 f"Safety system: your last reply was blocked because {intervention.reason}. The patient did not "
                 f"hear it. Say what you need to say again WITHOUT that, then continue the call. Never give "
                 f"medical advice."))
+        elif intervention.kind in _CALL_SYSTEM_KINDS:
+            await self._model.send(protocol.system_note(
+                f"Call system: the caller was told \"{intervention.message}\". Do not repeat it. If the call goes "
+                f"on, carry on with the identity check; never mention health before identity is verified."
+                if intervention.message else "Call system: a voicemail answered. The call ends; no message is left."))
         else:
             await self._model.send(protocol.system_note(
                 f"Safety system: the patient was told \"{intervention.message}\". "
@@ -378,6 +438,11 @@ class RealtimeAgentSession:
         await self._deliver(Intervention(InterventionKind.CLOSING_LINE, self._toolkit.closing_line(), end_call=True))
 
     async def _deliver(self, intervention: Intervention) -> None:
+        if not intervention.message:
+            # A voicemail: nothing is said (no health information on someone's answering machine).
+            await self._notice("Voicemail detected: the call ended and no message was left.")
+            await self._after_delivery(intervention)
+            return
         if self._channel.modality == Modality.TEXT:
             await self._log_line(Speaker.AGENT, intervention.message)
             await self._channel.send_agent_text(intervention.message)
@@ -449,26 +514,58 @@ class RealtimeAgentSession:
 
 
 # The agent saying what it is about to do ("I'm going to verify your details now", "let me check what
-# times are open", "let me just confirm that, then we'll lock it in"): filler in a chat, where the result
-# follows straight away. The prompt forbids it; the code removes what still slips through.
+# times are open", "I'll pull up the next available times"): filler in a chat, where the result follows
+# straight away. The prompt forbids it; the code removes what still slips through. ("I'll connect you with
+# someone from our care team" is the real transfer line, so "connect" is not a narration verb.)
 _NARRATION = re.compile(
-    r"^(?:(?:sure|nice|okay|ok|alright|all right|right|great|so|now|thanks|thank you)[,!.]?\s+)?"
-    r"(?:i'?m (?:just )?going to|i'?ll (?:just )?(?:try|verify|check|confirm|look|get|pull|note|record|save|"
-    r"go ahead|take care|see)|let me (?:just )?(?:check|verify|confirm|look|see|note|record|pull|take care|get|"
-    r"try|find|quickly)|one moment|bear with me|give me (?:a|one) (?:moment|second|sec))\b",
+    r"^(?:(?:sure|nice|okay|ok|alright|all right|right|great|so|now|thanks|thank you|got it)[,!.]?\s+)?"
+    r"(?:i'?m (?:just )?going to|i'?ll (?:just |now |quickly )?(?:try|retry|verify|check|confirm|look|get|pull|note|"
+    r"record|save|follow|bring|grab|find|walk you|run|process|continue|proceed|move|go ahead|take care|see)|"
+    r"let me (?:just |now |quickly )?(?:check|verify|confirm|look|see|note|record|pull|take care|get|try|retry|find|"
+    r"bring|grab|run|quickly)|one moment|bear with me|give me (?:a|one) (?:moment|second|sec))\b",
     re.IGNORECASE,
 )
+# Talk about the agent's own process or instructions ("I'll follow our flow", "this is a privacy step",
+# "before we proceed"): never meant for the patient.
+_META = re.compile(
+    r"\b(?:our|the|my|this) (?:flow|process|protocol|procedure|script|playbook|instructions|system prompt)\b|"
+    r"\b(?:privacy|verification|identity|next|this|booking) step\b|\bfollow (?:our|the|my)\b|"
+    r"\bbefore we proceed\b|\bas you said and then\b",
+    re.IGNORECASE,
+)
+# A sentence that is only an acknowledgement ("Okay.", "Okay, thanks for that.", "Got it!").
+_ACK_ONLY = re.compile(
+    r"^(?:okay|ok|alright|all right|sure|got it|thanks|thank you|no problem|i see|right)"
+    r"(?:[, ]+(?:thanks|thank you)(?: (?:for that|so much))?)?[.!]?$",
+    re.IGNORECASE,
+)
+_ACK_START = re.compile(r"^(?:thanks|thank you|okay|ok|got it|sure|no problem|i see)\b", re.IGNORECASE)
+
+
+def _sentences(text: str) -> list[str]:
+    plain = text.replace("’", "'").replace("‘", "'").strip()
+    return [part for part in re.split(r"(?<=[.!?])\s+", plain) if part]
+
+
+def _is_filler(sentence: str) -> bool:
+    return bool(_NARRATION.search(sentence) or _META.search(sentence))
 
 
 def only_narration(text: str) -> bool:
-    sentences = [part for part in re.split(r"(?<=[.!?])\s+", text.strip()) if part]
-    return bool(sentences) and all(_NARRATION.search(sentence) for sentence in sentences)
+    """Nothing in the reply but narration or acknowledgements ("Okay. Let me check that."): a preamble to a
+    tool call, so the real answer comes in the next response."""
+    sentences = _sentences(text)
+    return bool(sentences) and all(_is_filler(s) or _ACK_ONLY.search(s) for s in sentences)
 
 
 def without_narration(text: str) -> str:
-    """Drops sentences that only narrate what the agent is doing; never empties the reply."""
-    sentences = [part for part in re.split(r"(?<=[.!?])\s+", text.strip()) if part]
-    kept = [sentence for sentence in sentences if not _NARRATION.search(sentence)]
+    """Drops sentences that only narrate what the agent is doing or talk about its own process, and a bare
+    acknowledgement followed by another one ("Okay, thanks for that. Thanks, Quinn." -> "Thanks, Quinn.").
+    Never empties the reply."""
+    sentences = _sentences(text)
+    kept = [sentence for sentence in sentences if not _is_filler(sentence)]
+    if len(kept) >= 2 and _ACK_ONLY.search(kept[0]) and _ACK_START.search(kept[1]):
+        kept = kept[1:]
     return " ".join(kept) if kept else text.strip()
 
 

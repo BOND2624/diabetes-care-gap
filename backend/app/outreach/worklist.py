@@ -155,12 +155,6 @@ def can_see_every_item(principal: Principal) -> bool:
     return principal.can("manage_worklist") or not principal.can("claim_worklist")
 
 
-def check_can_open(principal: Principal, item: WorklistItem) -> None:
-    """Staff cannot open an item assigned to someone else (or to nobody)."""
-    if not can_see_every_item(principal) and item.claimed_by != principal.user_id:
-        raise ApiError(403, "forbidden", "This worklist item is assigned to someone else")
-
-
 def list_items(
     db: Session,
     status: WorklistStatus | None,

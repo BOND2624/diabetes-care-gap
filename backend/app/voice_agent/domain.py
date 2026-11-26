@@ -77,26 +77,7 @@ class EscalationReason(StrEnum):
     CALLBACK_OUTSIDE_HOURS = "callback_outside_hours"     # patient insisted on a time outside callback hours
     RECORD_NEEDS_REVIEW = "record_needs_review"           # the end-of-call audit found something inconsistent
     BARRIER_SUPPORT = "barrier_support"                   # a barrier stops the patient: a care navigator helps
-
-
-class Priority(StrEnum):
-    URGENT = "urgent"
-    HIGH = "high"
-    NORMAL = "normal"
-
-
-ESCALATION_PRIORITY: dict[EscalationReason, Priority] = {
-    EscalationReason.SAFETY_CONCERN: Priority.URGENT,
-    EscalationReason.MENTAL_HEALTH_CRISIS: Priority.URGENT,
-    EscalationReason.CLINICAL_QUESTION: Priority.HIGH,
-    EscalationReason.HUMAN_REQUESTED: Priority.NORMAL,
-    EscalationReason.UNRESOLVED_CONVERSATION: Priority.NORMAL,
-    EscalationReason.LANGUAGE_SUPPORT: Priority.NORMAL,
-    EscalationReason.CALLBACK_AFTER_CAMPAIGN: Priority.NORMAL,
-    EscalationReason.CALLBACK_OUTSIDE_HOURS: Priority.NORMAL,
-    EscalationReason.RECORD_NEEDS_REVIEW: Priority.HIGH,
-    EscalationReason.BARRIER_SUPPORT: Priority.NORMAL,
-}
+    VISIT_CHANGE = "visit_change"                         # cancel or move a visit: the scheduling team calls back
 
 
 class NextAction(StrEnum):
@@ -284,16 +265,6 @@ class CallbackRequest:
 
 
 # --------------------------------------------------------------------------- results
-@dataclass
-class EscalationTicket:
-    ticket_id: str
-    patient_token: str
-    reason: EscalationReason
-    priority: Priority
-    detail: str
-    created_at: datetime
-    care_gap: CareGap | None = None
-    call_id: str | None = None
 
 
 @dataclass
@@ -327,29 +298,6 @@ class CallOutcome:
 
 
 # --------------------------------------------------------------------------- campaigns
-class CampaignStatus(StrEnum):
-    ACTIVE = "active"
-    COMPLETED = "completed"
-
-
-class EnrollmentStatus(StrEnum):
-    """Where one patient stands within a campaign."""
-    PENDING = "pending"                  # not called yet
-    RETRY = "retry"                      # will be called again at next_call_at
-    CALLBACK = "callback"                # patient asked to be called at next_call_at
-    BOOKED = "booked"
-    COMPLETED_ELSEWHERE = "completed_elsewhere"
-    DECLINED = "declined"
-    DO_NOT_CONTACT = "do_not_contact"
-    ESCALATED = "escalated"              # handed to the human team; automated calls stop
-    WRONG_CONTACT = "wrong_contact"
-    EXCLUDED = "excluded"                # became ineligible during the campaign
-    EXHAUSTED = "exhausted"              # too many failed attempts or callbacks
-    DEFERRED = "deferred"                # asked for a time far after the campaign ends
-    NOT_REACHED = "not_reached"          # campaign ended before we got through
-
-
-OPEN_ENROLLMENT_STATUSES = frozenset({EnrollmentStatus.PENDING, EnrollmentStatus.RETRY, EnrollmentStatus.CALLBACK})
 
 
 class RunMode(StrEnum):
@@ -417,49 +365,3 @@ class CampaignSettings:
     def callback_hours(self) -> CallingHours:
         return CallingHours(self.callback_start_hour, self.callback_end_hour, self.timezone,
                             not self.callbacks_on_weekends)
-
-
-@dataclass
-class Campaign:
-    campaign_id: int | None
-    name: str
-    status: CampaignStatus
-    starts_at: datetime
-    ends_at: datetime
-    clock_at: datetime                    # the campaign's own (virtual) "now"
-    settings: CampaignSettings
-    created_at: datetime
-    completed_at: datetime | None = None
-    completion_reason: str | None = None
-    summary: dict | None = None
-
-
-@dataclass
-class Enrollment:
-    campaign_id: int
-    patient_token: str
-    status: EnrollmentStatus
-    next_call_at: datetime | None
-    attempts: int = 0
-    failed_attempts: int = 0
-    callbacks_used: int = 0
-    is_callback: bool = False
-    last_disposition: str | None = None
-    last_attempt_at: datetime | None = None
-    note: str | None = None
-
-
-@dataclass
-class CallAttempt:
-    attempt_id: int | None
-    campaign_id: int
-    patient_token: str
-    attempt_no: int
-    kind: str                             # "first_call" | "retry" | "callback"
-    scheduled_at: datetime | None
-    started_at: datetime
-    ended_at: datetime | None = None
-    call_id: str | None = None
-    disposition: str | None = None
-    decision: str | None = None
-    next_call_at: datetime | None = None

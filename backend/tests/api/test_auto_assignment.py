@@ -117,9 +117,10 @@ def test_staff_see_and_open_only_their_own_items(
 
     mine = client.get(f"{API}/worklist", headers=auth_header(owner)).json()["items"]
     assert [row["worklist_item_id"] for row in mine] == [item["worklist_item_id"]]
-    url = f"{API}/worklist/{restricted['worklist_item_id']}"
-    assert client.get(url, headers=auth_header(other)).status_code == 403
-    assert client.get(url, headers=staff_coordinator_headers).status_code == 200
+    theirs = client.get(f"{API}/worklist", headers=auth_header(other)).json()["items"]
+    assert restricted["worklist_item_id"] not in [row["worklist_item_id"] for row in theirs]
+    every = client.get(f"{API}/worklist", headers=staff_coordinator_headers).json()["items"]
+    assert restricted["worklist_item_id"] in [row["worklist_item_id"] for row in every]
 
 
 def test_the_assigned_person_starts_then_resolves_an_item(

@@ -21,6 +21,17 @@ from datetime import datetime
 from enum import StrEnum
 
 from app.conversation.adapters.contracts import Choice
+from app.voice_agent.call_conduct import (
+    ABUSE_WARNING,
+    IDENTITY_EXPLAIN,
+    VISIT_CHANGE_VERIFY_FIRST,
+    Conduct,
+    abuse_goodbye,
+    identity_declined_goodbye,
+    legitimacy,
+    visit_change_handed_over,
+)
+from app.voice_agent.call_conduct import classify as classify_conduct
 from app.voice_agent.call_record import CallRecord
 from app.voice_agent.call_timing import resolve_callback
 from app.voice_agent.clinic import ClinicConfig
@@ -39,14 +50,31 @@ from app.voice_agent.domain import (
     TimeOfDay,
     availability_words,
     spoken_moment,
+    spoken_time,
     spread_out,
 )
-from app.voice_agent.evidence import Evidence, claims_done, yes_or_no
+from app.voice_agent.evidence import Evidence, claims_done, pending_question, yes_or_no
 from app.voice_agent.extractors import possible_dates
-from app.voice_agent.guardrails import redact_sensitive, stated_barriers
+from app.voice_agent.greeting_gate import (
+    BUSY_ASK_TIME,
+    BUSY_GOODBYE,
+    CALLBACK_BY_TEAM,
+    IDENTITY_QUESTION,
+    NOT_THE_PATIENT_GOODBYE,
+    WRONG_NUMBER_GOODBYE,
+    GreetingReply,
+    asked_time,
+    callback_goodbye,
+)
+from app.voice_agent.greeting_gate import classify as classify_greeting
+from app.voice_agent.guardrails import SafetyGuard, redact_sensitive, stated_barriers
 from app.voice_agent.record_audit import PATIENT_DRIVEN_ESCALATIONS
 from app.voice_agent.safety_messages import SafetyMessages
-from app.voice_agent.scheduling import AppointmentScheduler, SlotUnavailableError
+from app.voice_agent.scheduling import (
+    AlreadyBookedError,
+    AppointmentScheduler,
+    SlotUnavailableError,
+)
 from app.voice_agent.zones import as_zone
 
 logger = logging.getLogger(__name__)
@@ -87,6 +115,28 @@ def _ordinal_day(day: int) -> str:
 def _day_words(day: date_type) -> str:
     """'21 November'."""
     return f"{day.day} {day:%B}"
+
+
+def _day_name(day: date_type) -> str:
+    """'Friday the 27th': how every slot line names a day."""
+    return f"{day:%A} the {_ordinal_day(day.day)}"
+
+
+def _and_days(days: list[date_type]) -> str:
+    names = [_day_name(day) for day in days]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + f" and {names[-1]}"
+
+
+def _or_days(days: list[date_type]) -> str:
+    names = [_day_name(day) for day in days]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + f" or {names[-1]}"
+
+
+def _parse_day(text: str) -> date_type | None:
+    try:
+        return date_type.fromisoformat((text or "").strip()[:10])
+    except ValueError:
+        return None
 
 
 def _clock(moment: datetime) -> str:
@@ -145,12 +195,15 @@ TOOL_DEFINITIONS: list[dict] = [
                              "Copy the patient's own words. Checked against what they said."}},
           ["barriers", "patient_words"]),
     _tool("find_appointment_slots", "Look up the open appointments for this patient's care item. Call it as "
-                                    "soon as they agree to book, with NO date: it returns the next two dates "
-                                    "that have free slots and how many each has. When they choose a date, call "
-                                    "it again WITH that date to get that day's free times. Never ask about "
-                                    "mornings or afternoons.",
-          {"date": {"type": "string", "description": "YYYY-MM-DD: one of the dates it returned, once the "
-                                                     "patient chose it. Leave empty for the next dates."}}),
+                                    "soon as they agree to book, with NO date: it returns the next two open "
+                                    "days. When they choose a day, call it again WITH that date to get that "
+                                    "day's free times. Say its 'say' line exactly. Never ask about mornings "
+                                    "or afternoons.",
+          {"date": {"type": "string", "description": "YYYY-MM-DD: the day the patient chose. Leave empty for "
+                                                     "the next open days."},
+           "dates": {"type": "array", "items": {"type": "string"},
+                     "description": "YYYY-MM-DD: EVERY day the patient asked about when they name more than one "
+                                    "(e.g. 'the 28th or 29th')."}}),
     _tool("book_appointment", "Book the slot the patient chose (from find_appointment_slots) ONLY after they "
                               "confirmed the date and time you repeated to them. Booking a different slot later "
                               "in the call CHANGES the booking; the old slot is released.",
@@ -192,6 +245,18 @@ _QUESTION_TOPICS = {
     QuestionKey.REASON_NOT_DONE: re.compile(r"\b(hard|difficult|stop|reason|why|kept you|prevent|get it done|"
                                             r"got round|got around|able to)"),
 }
+# Words that also give the REASON it wasn't done ("yes I did, but couldn't complete it").
+_GIVES_A_REASON = re.compile(r"\b(but|because|due to|couldn'?t|could not|can'?t|didn'?t have|no time|too busy|busy|"
+                             r"forgot|haven'?t had|never got)\b")
+# The agent asking a question the patient may already have answered (strict: the whole idea).
+_ASKS_AGAIN = {
+    QuestionKey.AWARE_CARE_DUE: re.compile(r"\b(did you know|were you aware|knew it|know it was due)\b"),
+    QuestionKey.REASON_NOT_DONE: re.compile(r"\b(made it hard|anything (made|stopped|kept|got in)|what'?s (stopped|kept|"
+                                            r"made)|why (it|you) (hasn'?t|haven'?t|didn'?t))\b"),
+    QuestionKey.NEEDS_REMINDER: re.compile(r"\breminder\b"),
+}
+# The patient asking for the question again: then it may be repeated.
+_CLARIFYING = re.compile(r"\b(what|sorry|pardon|repeat|again|huh|didn'?t (hear|understand|catch)|come again)\b")
 # Plain reasons that are not barriers (a barrier is recognised by stated_barriers and recorded as one).
 _REASON_WORDS = [("forgot", re.compile(r"\b(forg[eo]t|remember|slipped my mind)")),
                  ("busy", re.compile(r"\b(busy|no time|work|kids|haven't got (round|around))")),
@@ -202,6 +267,9 @@ _TRANSFER_REASONS = {EscalationReason.HUMAN_REQUESTED, EscalationReason.SAFETY_C
 _GOODBYE = re.compile(r"\b(goodbye|good bye|bye|take care|have a (great|good|nice|lovely) (day|evening|one))\b",
                       re.IGNORECASE)
 _ANY_TIME = re.compile(r"\b(any ?time|whenever|doesn't matter|does not matter|no preference|any of (them|those))\b")
+
+_SCHEDULING_TOOLS = {"find_appointment_slots", "book_appointment"}
+_GUARD = SafetyGuard()
 
 # Tools that are safe to use before identity is verified (they reveal no health information).
 _ALLOWED_BEFORE_VERIFICATION = {"verify_identity", "report_unable_to_reach", "record_refusal",
@@ -223,8 +291,12 @@ class CallToolkit:
         clinic: ClinicConfig,                 # what "morning"/"evening" mean, the default callback time
         messages: SafetyMessages,             # fixed lines the code says (confirmations, goodbye)
         shows_buttons: bool = True,           # chat: dates and times are buttons; a voice call has none
+        organization_name: str = "clinic",    # who is calling (the "is this a scam?" answer)
     ) -> None:
         self._messages = messages
+        self._organization_name = organization_name
+        self._abuse_warnings = 0
+        self._identity_refusals = 0
         self._shows_buttons = shows_buttons
         self._callback_hours = callback_hours
         self._zone_name = callback_hours.timezone
@@ -244,11 +316,14 @@ class CallToolkit:
         self._clock = clock
         self._zone = as_zone(callback_hours.timezone)
         self._dob_attempts = 0
+        self._asked_for_time = False                        # greeting: a busy caller was asked when suits them
         self._offered_slots: dict[str, AppointmentSlot] = {}
         self._offered_times: list[AppointmentSlot] = []      # the free times of the date the patient chose
         self._times_offered_at = 0                          # transcript length when those times were offered
         self.choices: list[Choice] = []                      # buttons for the chat (dates, then times)
         self.pending_control: CallControl | None = None
+        # A fixed line the CODE must say instead of the model's reply this turn: (line, end_call).
+        self.forced_line: tuple[str, bool] | None = None
         self._pending_readback: AppointmentSlot | None = None
         self._handlers: dict[str, Callable[..., dict]] = {
             "verify_identity": self.verify_identity,
@@ -283,6 +358,17 @@ class CallToolkit:
             result = handler(**arguments)
         except TypeError:
             result = {"error": f"Invalid arguments for '{name}'."}
+        except Exception:
+            if name not in _SCHEDULING_TOOLS:
+                raise
+            # The booking system failed (database down, timeout): never a crashed call. A person books it.
+            logger.exception("Scheduling tool %s failed", name)
+            self._record.disposition = Disposition.SERVICE_FAILURE
+            self.choices = []
+            result = {"error": "scheduling_unavailable",
+                      "say": "I'm sorry, our booking system isn't responding right now. Someone from our care team "
+                             "will call you to get it booked.",
+                      "next": "Then thank them, say goodbye and call end_call. Do not offer times."}
         logger.debug("tool %s -> %s", name, result)   # arguments are not logged: they can contain a date of birth
         return result
 
@@ -351,6 +437,106 @@ class CallToolkit:
         self._pending_readback, self._unconfirmed_callback = None, None
         return " ".join([*parts, self._messages.thanks_goodbye()])
 
+    # ------------------------------------------------------------------ greeting gate
+    def greeting_gate(self, text: str) -> tuple[str, bool] | None:
+        """Before identity is verified, CODE (not the model) answers a caller who is busy, is not the patient,
+        says it's a wrong number, or is a voicemail, with a fixed line (app/voice_agent/greeting_gate.py).
+        Returns (line, end_call); an empty line means hang up saying nothing. None: the call goes on."""
+        record = self._record
+        if record.identity_verified or record.disposition is not None:
+            return None
+        first_line = len(self._evidence.patient_lines()) <= 1
+        reply = classify_greeting(text, first_line=first_line, asked_for_time=self._asked_for_time)
+        if reply is None:
+            return None
+        if reply is GreetingReply.VOICEMAIL:
+            record.greeting_result = "voicemail"
+            record.disposition = Disposition.UNREACHABLE
+            return "", True
+        if reply is GreetingReply.WRONG_NUMBER:
+            record.contact_invalid = True
+            record.disposition = Disposition.FAILED_VERIFICATION
+            return WRONG_NUMBER_GOODBYE, True
+        now = self._clock().astimezone(self._zone)
+        if reply in (GreetingReply.BUSY, GreetingReply.GO_AHEAD) and asked_time(text, now, self._clinic):
+            # A named time wins over "ok": "ok, Monday at 2" books the callback.
+            booked = self._greeting_callback(text)
+            if booked is not None:
+                return booked
+        if reply is GreetingReply.GO_AHEAD:
+            self._asked_for_time = False
+            return IDENTITY_QUESTION, False
+        if reply is GreetingReply.NOT_THE_PATIENT:
+            record.disposition = Disposition.UNREACHABLE
+            return NOT_THE_PATIENT_GOODBYE, True
+        if not self._asked_for_time:                      # busy, no time: asked ONCE when suits them
+            self._asked_for_time = True
+            return BUSY_ASK_TIME, False
+        record.greeting_result = "busy"
+        record.disposition = Disposition.UNREACHABLE
+        return BUSY_GOODBYE, True
+
+    # ------------------------------------------------------------------ conduct gate
+    def conduct_gate(self, text: str) -> tuple[str, bool] | None:
+        """Code answers, with a fixed line (app/voice_agent/call_conduct.py), a caller who won't give a date of
+        birth, asks whether the call is a scam, wants to cancel or move a visit, or is abusive.
+        Returns (line, end_call), or None. A safety concern (an emergency, an opt-out...) is never handled here."""
+        record = self._record
+        if self.pending_control is not None or _GUARD.inspect(text) is not None:
+            return None
+        kind = classify_conduct(text, verified=record.identity_verified)
+        phone = self._care_team_phone
+        if kind is None:
+            return None
+        if kind in (Conduct.ABUSE, Conduct.THREAT):
+            if kind is Conduct.ABUSE and self._abuse_warnings == 0:
+                self._abuse_warnings = 1
+                return ABUSE_WARNING, False
+            record.ended_for_abuse = True
+            record.disposition = record.disposition or Disposition.ESCALATED
+            return abuse_goodbye(phone), True
+        if kind is Conduct.DOUBTS_LEGITIMACY:
+            line = legitimacy(self._organization_name, phone)
+            question = pending_question(record.transcript)
+            if not question and not record.identity_verified:
+                question = f"Am I speaking with {self._patient.first_name}?"   # back to the greeting
+            return " ".join(part for part in (line, question) if part), False
+        if kind is Conduct.REFUSES_IDENTITY:
+            # Only an answer to the date-of-birth question ("I'd rather not say" means nothing on its own).
+            if record.disposition is not None or "birth" not in pending_question(record.transcript).lower():
+                return None
+            if self._identity_refusals == 0:
+                self._identity_refusals = 1
+                return IDENTITY_EXPLAIN, False
+            record.greeting_result = "identity_declined"     # not a failed check: no 24-hour lock
+            record.disposition = Disposition.UNREACHABLE
+            return identity_declined_goodbye(phone), True
+        cancel = kind is Conduct.CANCEL_VISIT
+        if not record.identity_verified:
+            return VISIT_CHANGE_VERIFY_FIRST, False           # never confirm a visit exists before identity
+        if record.appointment:                              # booked in THIS call
+            if not cancel:
+                return None                                 # the model offers other days; booking again moves it
+            self._scheduler.release(record.appointment.slot_id, self._patient.patient_token, self._call_id)
+            record.appointment, record.disposition, self._pending_readback = None, None, None
+            return ("Okay, I've cancelled that booking. Would you like a different time, or shall we leave it "
+                    "for now?"), False
+        record.add_escalation(EscalationReason.VISIT_CHANGE,
+                              f"Patient asked to {'cancel' if cancel else 'move'} their visit", patient_words=text)
+        record.disposition = Disposition.ESCALATED
+        return visit_change_handed_over(cancel), True
+
+    def _greeting_callback(self, text: str) -> tuple[str, bool] | None:
+        """The caller named a time to be called back. A callback time holds no health information, so it is
+        booked before identity is checked."""
+        result = self.request_callback(preferred_time=text)
+        if result.get("scheduled"):
+            return callback_goodbye(result["callback_time"]), True
+        if result.get("outside_callback_hours"):
+            self.request_callback(preferred_time=text, keep_requested_time=True)
+            return CALLBACK_BY_TEAM, True
+        return None
+
     # ------------------------------------------------------------------ identity
     def verify_identity(self, date_of_birth: str) -> dict:
         if self._record.identity_verified:
@@ -374,6 +560,9 @@ class CallToolkit:
                 "say": "Sorry, that doesn't match our records. Could you tell me your date of birth once more?"}
 
     def _verified_result(self) -> dict:
+        booked = self._already_booked()
+        if booked:   # nothing to book: the visit already exists (scenario 23, duplicate prevention)
+            return {"verified": True, "care_item": CARE_GAP_PLAIN_LANGUAGE[self._care_gap], **booked}
         return {"verified": True, "care_item": CARE_GAP_PLAIN_LANGUAGE[self._care_gap],
                 "about_care_item": self._clinic.care_item_info.get(self._care_gap, ""),
                 "next": "If they already asked to be called back at another time, call request_callback now. "
@@ -415,15 +604,47 @@ class CallToolkit:
         key = QuestionKey(question_key)
         topic = _QUESTION_TOPICS.get(key)
         if topic:
-            asked = self._evidence.question_before(quote)
-            if not topic.search(asked.lower()):
+            asked = self._evidence.question_before(quote).lower()
+            # "Yes I did, but couldn't complete it" answers BOTH "did you know" and "why not yet".
+            covers_reason = (key == QuestionKey.REASON_NOT_DONE and _GIVES_A_REASON.search(quote.lower())
+                             and _QUESTION_TOPICS[QuestionKey.AWARE_CARE_DUE].search(asked))
+            if not topic.search(asked) and not covers_reason:
+                # Never quote the question back: the model would ask it again.
                 return {"error": "answer_to_a_different_question", "saved": False,
-                        "next": f"Those words answered a different question (\"{asked}\"). Ask the patient this "
-                                f"question first, then save their answer."}
+                        "next": "Not saved: those words answered a different question. Never ask again something "
+                                "the patient already answered. Ask this question only if you haven't asked it yet."}
         value = self._normalized_answer(key, quote)
         self._record.answers[question_key] = value
         self._record.answer_words[question_key] = redact_sensitive(quote)
-        return {"saved": True, "recorded_as": value}
+        result: dict = {"saved": True, "recorded_as": value}
+        if (key == QuestionKey.AWARE_CARE_DUE and _GIVES_A_REASON.search(quote.lower())
+                and QuestionKey.REASON_NOT_DONE.value not in self._record.answers):
+            result["next"] = ("Their answer also says why it wasn't done: save the same words with "
+                              "save_answer(question_key='reason_not_done') and do NOT ask what made it hard. Go on "
+                              "from there.")
+        return result
+
+    def repeated_question(self, reply: str) -> tuple[str, str] | None:
+        """The agent's reply asks again something the patient already answered: (the question, their answer).
+        After verification only; a patient asking 'sorry, what?' may of course be asked again."""
+        if not self._record.identity_verified:
+            return None
+        sentences = [part for part in re.split(r"(?<=[.!?])\s+", (reply or "").strip()) if part]
+        question = next((s for s in reversed(sentences) if s.endswith("?")), "")
+        if not question:
+            return None
+        for key, asks in _ASKS_AGAIN.items():
+            if not asks.search(question.lower()):
+                continue
+            saved = self._record.answer_words.get(key.value)
+            if saved:
+                return question, saved
+            previous = pending_question(self._record.transcript)
+            latest = self._evidence.latest_patient_line()
+            if previous and asks.search(previous.lower()) and latest and not _CLARIFYING.search(latest.lower()):
+                return question, latest
+            return None
+        return None
 
     def _answers_question(self, key: QuestionKey, line: str) -> bool:
         """Is `line` the patient's answer to a question about `key`?"""
@@ -472,14 +693,17 @@ class CallToolkit:
                         "escalate_to_human(reason='barrier_support') so someone from the team contacts them."}
 
     # ------------------------------------------------------------------ scheduling
-    def find_appointment_slots(self, date: str = "", time_of_day: str = "any") -> dict:
-        """Concrete availability, never "mornings or afternoons?".
+    def find_appointment_slots(self, date: str = "", time_of_day: str = "any", dates: list[str] | None = None) -> dict:
+        """Concrete availability, never "mornings or afternoons?". Every offer comes back with its exact line in
+        "say" (the day is always named, e.g. "Friday the 27th"), and the chat shows it as buttons (`choices`).
 
-        Without a date: the next two dates that have free slots, each with how many are free. With one of
-        those dates: every free time that day. The chat shows each step as buttons (`choices`); the patient
-        then confirms the date and time before book_appointment is called, and booking checks the slot again.
+        No day asked: the next two open days. Days asked (`date`, or several in `dates`): the open times of the
+        one that is open, saying which asked days are full; or, when none is open, the nearest open days.
         `time_of_day` is accepted for older callers and ignored.
         """
+        existing = self._already_booked()
+        if existing:
+            return existing
         now = self._clock()
         slots = self._scheduler.find_slots(self._care_gap, now=now, time_of_day=TimeOfDay.ANY,
                                            limit=_ALL_SLOTS, zone=self._zone_name)
@@ -489,31 +713,50 @@ class CallToolkit:
         if not by_day:
             self.choices = []
             return self._no_slots()
-        next_days = list(by_day)[:_DATES_OFFERED]
-        # How full each day is in words ("plenty of times", "a few times"), never a count of slots.
-        listed = [{"date": day.isoformat(), "spoken": f"{day:%A} the {_ordinal_day(day.day)}",
-                   "availability": availability_words(len(by_day[day]))} for day in next_days]
-        if not date:
-            self.choices = [Choice(f"{day.day} {day:%b}: {_slots(len(by_day[day]))}", _day_words(day), "date")
-                            for day in next_days]
-            if self._shows_buttons:
-                say_it = ("The dates are shown to them as buttons. In ONE short sentence say you have a couple "
-                          "of days coming up and ask which suits them; don't list counts or times.")
+        open_days = list(by_day)
+        asked = sorted({day for day in (_parse_day(text) for text in [date, *(dates or [])]) if day})
+        if not asked:
+            return self._offer_days(open_days[:_DATES_OFFERED], by_day)
+        open_asked = [day for day in asked if day in by_day]
+        full = [day for day in asked if day not in by_day]
+        if len(open_asked) == 1:
+            prefix = f"{_or_days(full)} {'is' if len(full) == 1 else 'are'} fully booked. " if full else ""
+            return self._offer_times(open_asked[0], by_day[open_asked[0]], prefix)
+        if open_asked:
+            both = "both" if len(open_asked) == 2 else "all"
+            return self._offer_days(open_asked, by_day,
+                                    say=f"{_and_days(open_asked)} {both} have open times. Which one works for you?")
+        nearest = [day for day in open_days if day > asked[0]][:_DATES_OFFERED] or open_days[-_DATES_OFFERED:]
+        if len(nearest) == 1:
+            say = (f"There are no open times on {_or_days(asked)}. The nearest open day is {_day_name(nearest[0])}. "
+                   f"Does that day work for you?")
+        else:
+            say = (f"There are no open times on {_or_days(asked)}. The nearest open days are {_and_days(nearest)}. "
+                   f"Which one works for you?")
+        return self._offer_days(nearest, by_day, say=say)
+
+    def _offer_days(self, days: list[date_type], by_day: dict[date_type, list[AppointmentSlot]],
+                    say: str = "") -> dict:
+        listed = [{"date": day.isoformat(), "spoken": _day_name(day),
+                   "availability": availability_words(len(by_day[day]))} for day in days]
+        self.choices = [Choice(f"{day.day} {day:%b}: {_slots(len(by_day[day]))}", _day_words(day), "date")
+                        for day in days]
+        if not say:
+            if self._shows_buttons:      # chat: the days are buttons, so the line just names them
+                named = [_day_name(day) for day in days]
+            else:                        # a call: how busy each day is, in words, never a count
+                named = [f"{_day_name(day)}, with {availability_words(len(by_day[day]))}" for day in days]
+            if len(named) == 1:
+                say = f"The next open day is {named[0]}. Does that day work for you?"
             else:
-                say_it = ("Say the two days with how busy each is, in words, e.g. 'I've got Tuesday the "
-                          "twenty-fourth, which has plenty of times, or Wednesday the twenty-fifth, which has a "
-                          "few.' Never say a number of slots.")
-            return {"available": True, "dates": listed,
-                    "next": say_it + " Do NOT ask about mornings or afternoons. When they choose a date, call "
-                                     "find_appointment_slots again with that date."}
-        try:
-            wanted = date_type.fromisoformat(date.strip())
-        except ValueError:
-            wanted = None
-        if wanted is None or wanted not in by_day:
-            return {"error": "no_free_slots_that_date", "dates": listed,
-                    "next": "That date has no free time. Offer the dates listed here instead."}
-        day_slots = by_day[wanted]
+                joiner = " and " if self._shows_buttons else ", and "
+                say = f"The next open days are {joiner.join(named)}. Which one works for you?"
+        return {"available": True, "dates": listed, "say": say,
+                "next": "Never say a number of slots, and never ask about mornings or afternoons. When they choose "
+                        "a day, call find_appointment_slots with that date. If they ask for other days, call it with "
+                        "those days in dates."}
+
+    def _offer_times(self, day: date_type, day_slots: list[AppointmentSlot], prefix: str = "") -> dict:
         self._offered_slots.update({slot.slot_id: slot for slot in day_slots})
         self._offered_times = day_slots
         self._times_offered_at = len(self._record.transcript)  # the patient's pick comes after this
@@ -521,21 +764,38 @@ class CallToolkit:
                                "time") for slot in day_slots]
         options = [{"slot_id": slot.slot_id, "time": _clock(slot.local_start(self._zone_name)),
                     "description": slot.spoken(self._zone_name)} for slot in day_slots]
-        confirm = ("When they choose, repeat the date and time and ask them to confirm. Only after a clear yes, "
-                   "call book_appointment with its slot_id.")
+        result = {"available": True, "date": day.isoformat(), "spoken_date": _day_name(day), "options": options,
+                  "next": "When they choose a time, say: \"Just to confirm: <day and date> at <time>. Shall I book "
+                          "it?\" Only after a clear yes, call book_appointment with its slot_id. If they ask for "
+                          "another day, call find_appointment_slots with that day."}
         if self._shows_buttons:
-            say_it = ("The times are shown to them as buttons: do NOT read them out. In one short sentence say "
-                      "you've got these times that day and ask which they'd like. ")
-        else:
-            suggested = spread_out(options)
-            say_it = ("Offer ONLY the suggested times, in natural words (e.g. 'nine in the morning, eleven, or "
-                      "two in the afternoon'), and say other times that day are free too if none suit. If they "
-                      "name another time, look for it in options. ")
-            return {"available": True, "date": wanted.isoformat(), "spoken_date": _day_words(wanted),
-                    "suggested": [option["time"] for option in suggested], "options": options,
-                    "next": say_it + confirm}
-        return {"available": True, "date": wanted.isoformat(), "spoken_date": _day_words(wanted),
-                "options": options, "next": say_it + confirm}
+            result["say"] = f"{prefix}Here are the open times on {_day_name(day)}. Which one would you like?"
+            return result
+        suggested = spread_out(day_slots)
+        words = [spoken_time(slot.local_start(self._zone_name)) for slot in suggested]
+        listed = words[0] if len(words) == 1 else ", ".join(words[:-1]) + f" or {words[-1]}"
+        others = ", and a few other times too" if len(day_slots) > len(suggested) else ""
+        result["suggested"] = [_clock(slot.local_start(self._zone_name)) for slot in suggested]
+        result["say"] = f"{prefix}On {_day_name(day)} I have {listed}{others}. Which would you like?"
+        return result
+
+    def _already_booked(self) -> dict | None:
+        """This care gap already has a visit booked outside this call (e.g. staff booked it while we talked):
+        nothing to book, and the patient is told when it is."""
+        lookup = getattr(self._scheduler, "existing_appointment", None)
+        existing = lookup() if lookup else None
+        if existing is None or self._record.appointment:
+            return None
+        return self._already_booked_result(existing)
+
+    def _already_booked_result(self, existing: AppointmentSlot | None) -> dict:
+        self._record.existing_appointment = existing
+        self._record.disposition = Disposition.APPOINTMENT_SCHEDULED
+        self.choices = []
+        when = existing.spoken(self._zone_name) if existing else "the time our team booked"
+        return {"error": "already_booked",
+                "say": f"Good news, it looks like you already have this booked for {when}, so you're all set.",
+                "next": "Then thank them, say goodbye and call end_call. Do not offer times or book again."}
 
     def picked_time(self, patient_text: str) -> bool:
         """The patient just chose one of the times offered (so the chat can show Confirm / Choose again)."""
@@ -544,15 +804,23 @@ class CallToolkit:
         times = [slot.local_start(self._zone_name) for slot in self._offered_times]
         return bool(times) and pick_time(patient_text, times) is not None
 
+    def take_forced_line(self) -> tuple[str, bool] | None:
+        line, self.forced_line = self.forced_line, None
+        return line
+
     def take_choices(self) -> list[Choice]:
         """The buttons for the line the agent just said (shown once)."""
         choices, self.choices = self.choices, []
         return choices
 
     def _no_slots(self) -> dict:
-        return {"available": False, "next": "Say there is no open appointment right now and a care navigator "
-                                            "will call to find a time. Ask when suits them, then call "
-                                            "request_callback."}
+        """No free appointment at all (capacity used up): the scheduling team calls the patient back."""
+        self._record.no_capacity = True
+        self._record.disposition = Disposition.CALLBACK_REQUESTED
+        return {"available": False,
+                "say": "I'm sorry, there aren't any open appointments right now. Someone from our scheduling team "
+                       "will call you as soon as a time opens up.",
+                "next": "Then thank them, say goodbye and call end_call."}
 
     def _patients_choice(self) -> AppointmentSlot | None:
         """The time the PATIENT chose among the offered times, from their own words (or the button they
@@ -585,10 +853,12 @@ class CallToolkit:
             return {"error": "Only a slot_id returned by find_appointment_slots can be booked."}
         try:
             booked = self._scheduler.book(slot_id, self._patient.patient_token, self._call_id, self._clock())
+        except AlreadyBookedError as error:
+            return self._already_booked_result(error.existing)
         except SlotUnavailableError:
             self._offered_slots.pop(slot_id, None)
-            return {"error": "That slot was just taken by someone else.",
-                    "next": "Apologise and call find_appointment_slots again."}
+            return {"error": "slot_taken", "say": "Oh, I'm sorry, someone just took that time.",
+                    "next": "Then call find_appointment_slots again and offer the days it gives."}
         changed_from = None
         if current:                                         # the patient changed their mind: one booking only
             self._scheduler.release(current.slot_id, self._patient.patient_token, self._call_id)
@@ -705,12 +975,25 @@ class CallToolkit:
         note = details or reason
         if said:
             note = f'{note} (patient said: "{patient_words}")'
+        # The safety monitor may already have answered this (and said its fixed line): never say it twice.
+        already_answered = self._record.has_escalation(escalation_reason)
         self._record.add_escalation(escalation_reason, note, patient_words=patient_words if said else None)
 
         if escalation_reason == EscalationReason.CLINICAL_QUESTION:
-            # A question for a nurse never ends the call: the nurse calls back, and the agent carries on.
-            return {"recorded": True, "next": "Say a nurse from the care team will call them back about that question, "
-                                              "then continue the call where you were (offer to book if not done)."}
+            # A question for a nurse never ends the call: the nurse calls back, and the agent carries on. The code
+            # says the fixed nurse line (the model's own wording was muddled and promised to "connect" them).
+            if not already_answered:
+                self.forced_line = (self._messages.nurse_will_call(pending_question(self._record.transcript)),
+                                    False)
+            return {"recorded": True, "next": "The patient has been told a nurse will call them back. Don't say it "
+                                              "again: carry on where you were."}
+        if escalation_reason == EscalationReason.SAFETY_CONCERN:
+            # An emergency the model spotted: always the fixed emergency line, and the call ends.
+            self._record.disposition = Disposition.ESCALATED
+            if not already_answered:
+                self.forced_line = (self._messages.emergency(), True)
+            return {"recorded": True, "next": "The patient has been told to call the emergency number. Say nothing "
+                                              "more."}
         if escalation_reason == EscalationReason.BARRIER_SUPPORT:
             if self._record.appointment:          # they booked anyway: the barrier didn't stop them
                 return {"recorded": True, "next": "They are booked; just close the call warmly."}

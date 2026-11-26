@@ -1,12 +1,13 @@
 """Slot, appointment and agent-calendar state stay in step after booking and cancelling."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.outreach import worklist
+from app.outreach.agent_calendar import callbacks_in
 from app.outreach.appointments import CALLBACK_NOT_NEEDED
 from app.outreach.enums import SlotStatus, WorklistItemType, WorklistStatus
 from app.outreach.models import Appointment, AppointmentSlot, WorklistItem
@@ -35,6 +36,12 @@ def _callback(db: Session, member_id: str, at: datetime | None = CALLBACK_AT) ->
     )
     db.commit()
     return item.worklist_item_id
+
+
+def _booked_callbacks(db: Session) -> list[WorklistItem]:
+    """The open callbacks booked in the agent's calendar in the week of CALLBACK_AT."""
+    db.expire_all()
+    return callbacks_in(db, CALLBACK_AT - timedelta(days=1), CALLBACK_AT + timedelta(days=6))
 
 
 def _item(db: Session, item_id: str) -> WorklistItem:
@@ -110,12 +117,7 @@ def test_a_booking_that_closes_the_last_open_gap_frees_the_agents_callback(
     staff_coordinator_headers: Headers,
 ) -> None:
     item_id = _callback(db, member_setup["campaign_member_id"])
-    calendar = client.get(
-        f"{API}/agent-calendar",
-        params={"week_start": "2030-01-07"},
-        headers=staff_coordinator_headers,
-    ).json()
-    assert sum(len(h["callbacks"]) for d in calendar["days"] for h in d["hours"]) == 1
+    assert len(_booked_callbacks(db)) == 1
 
     body = {**member_setup, "slot_id": add_slot(db).slot_id}
     body.pop("patient_id")
@@ -124,12 +126,7 @@ def test_a_booking_that_closes_the_last_open_gap_frees_the_agents_callback(
     item = _item(db, item_id)
     assert item.status is WorklistStatus.RESOLVED
     assert item.resolution_notes == CALLBACK_NOT_NEEDED
-    calendar = client.get(
-        f"{API}/agent-calendar",
-        params={"week_start": "2030-01-07"},
-        headers=staff_coordinator_headers,
-    ).json()
-    assert sum(len(h["callbacks"]) for d in calendar["days"] for h in d["hours"]) == 0
+    assert _booked_callbacks(db) == []
 
 
 def test_the_callback_stays_while_another_targeted_gap_is_still_open(
@@ -164,24 +161,6 @@ def test_a_callback_without_a_time_is_left_for_a_person(
     body.pop("patient_id")
     _book(client, staff_coordinator_headers, body)
     assert _item(db, item_id).status is not WorklistStatus.RESOLVED
-
-
-def test_callback_times_are_sent_with_their_offset(
-    client: TestClient,
-    db: Session,
-    member_setup: dict[str, str],
-    staff_coordinator_headers: Headers,
-) -> None:
-    _callback(db, member_setup["campaign_member_id"])
-    calendar = client.get(
-        f"{API}/agent-calendar",
-        params={"week_start": "2030-01-07"},
-        headers=staff_coordinator_headers,
-    ).json()
-    sent = [
-        cb["callback_at"] for d in calendar["days"] for h in d["hours"] for cb in h["callbacks"]
-    ]
-    assert [datetime.fromisoformat(value) for value in sent] == [CALLBACK_AT]
 
 
 def test_cancelling_a_visit_whose_slot_is_out_of_step_still_cancels(
@@ -221,11 +200,4 @@ def test_the_callback_hour_frees_up_in_the_agent_calendar_when_resolved(
         json={"resolution_notes": "Spoke to the patient"},
         headers=staff_coordinator_headers,
     )
-    calendar = client.get(
-        f"{API}/agent-calendar",
-        params={"week_start": "2030-01-07"},
-        headers=staff_coordinator_headers,
-    ).json()
-    monday = calendar["days"][0]["hours"]
-    hour = next(h for h in monday if h["hour"] == CALLBACK_AT.astimezone().hour)
-    assert hour["callbacks"] == [] and hour["used"] == 0
+    assert _booked_callbacks(db) == []

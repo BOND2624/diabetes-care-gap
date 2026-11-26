@@ -1,47 +1,21 @@
-"""Picks mock or Azure providers from PROVIDER_MODE. The rest of the app asks here."""
+"""The providers the outreach batch calls use. The rest of the app asks here.
 
-from app.ai.azure_openai import AzureOpenAIModelClient
-from app.ai.azure_search import AzureContentSearch
-from app.ai.foundry_telephony import FoundryTelephonyDialer
-from app.ai.foundry_voice_agent import FoundryVoiceAgent
-from app.conversation.adapters.contracts import (
-    ContentSearch,
-    Dialer,
-    ModelClient,
-    ReminderSender,
-    VoiceAgent,
-)
-from app.conversation.adapters.mock import (
-    MockContentSearch,
-    MockDialer,
-    MockModelClient,
-    MockReminderSender,
-    MockVoiceAgent,
-)
-from app.core.config import get_settings
+Batch calls are simulated: a mock dialer answers, the approved-script orchestrator talks, and a
+mock model reads the patient's answers. The real AI agent is the realtime voice agent
+(app/voice_agent), which the Chat screen uses when its Azure OpenAI values are set.
+"""
 
-
-def uses_azure() -> bool:
-    return get_settings().provider_mode == "azure"
+from app.conversation.adapters.contracts import Dialer, ModelClient, ReminderSender
+from app.conversation.adapters.mock import MockDialer, MockModelClient, MockReminderSender
 
 
 def get_model_client() -> ModelClient:
-    return AzureOpenAIModelClient(get_settings()) if uses_azure() else MockModelClient()
+    return MockModelClient()
 
 
 def get_dialer() -> Dialer:
-    return FoundryTelephonyDialer(get_settings()) if uses_azure() else MockDialer()
+    return MockDialer()
 
 
-def get_voice_agent() -> VoiceAgent:
-    return FoundryVoiceAgent(get_settings()) if uses_azure() else MockVoiceAgent()
-
-
-def get_content_search() -> ContentSearch:
-    return AzureContentSearch(get_settings()) if uses_azure() else MockContentSearch()
-
-
-def get_reminder_sender() -> ReminderSender | None:
-    """None until an SMS or calling provider is connected for Azure mode: reminders then wait
-    (they stay unsent and are counted) instead of pretending to go out."""
-    return None if uses_azure() else MockReminderSender()
+def get_reminder_sender() -> ReminderSender:
+    return MockReminderSender()

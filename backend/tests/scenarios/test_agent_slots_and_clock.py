@@ -88,7 +88,10 @@ def test_the_agent_offers_the_next_two_dates_with_how_busy_they_are_not_a_part_o
         {"date": "2030-01-11", "spoken": "Friday the 11th", "availability": "just one time left"},
     ]
     assert "morning" not in found["next"].lower().replace("mornings or afternoons", "")
-    assert "Do NOT ask about mornings or afternoons" in found["next"]
+    assert "never ask about mornings or afternoons" in found["next"]
+    assert found["say"] == (
+        "The next open days are Thursday the 10th and Friday the 11th. Which one works for you?"
+    )
     assert [c["label"] for c in reply["choices"]] == ["10 Jan: 2 slots", "11 Jan: 1 slot"]
 
 

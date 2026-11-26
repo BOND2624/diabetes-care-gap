@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.access.system_settings import put_setting
+from app.access.system_settings import put_settings
 from app.core.database import as_utc
 from app.jobs import run_callbacks
 from app.outreach.agent_calendar import first_free_hour, hour_start
@@ -33,32 +33,10 @@ def only_callback(db: Session) -> WorklistItem:
     ).one()
 
 
-def test_the_calendar_shows_weekday_calling_hours_with_the_hourly_limit(
-    client: TestClient, db: Session, staff_headers: Headers, running: dict[str, object]
-) -> None:
-    item = create_item(
-        db, None, running["member"].campaign_member_id, WorklistItemType.CALLBACK, "Call me Tuesday"
-    )
-    item.callback_at = hour_start(MONDAY + timedelta(days=1), 10)
-    db.commit()
-
-    week = client.get(
-        f"{API}/agent-calendar", params={"week_start": "2030-01-09"}, headers=staff_headers
-    ).json()
-    assert week["calls_per_hour"] == 10
-    assert week["hours"] == list(range(8, 21))  # Settings window 08:00-21:00
-    assert [d["day"] for d in week["days"]] == [str(MONDAY + timedelta(days=i)) for i in range(5)]
-    tuesday_ten = week["days"][1]["hours"][2]
-    assert tuesday_ten["hour"] == 10
-    assert (tuesday_ten["used"], tuesday_ten["free"]) == (1, 9)
-    assert tuesday_ten["callbacks"][0]["reason"] == "Call me Tuesday"
-    assert tuesday_ten["callbacks"][0]["patient_id"] == running["patient"].patient_id
-
-
 def test_no_more_calls_than_the_hourly_limit(
     client: TestClient, db: Session, coordinator_headers: Headers
 ) -> None:
-    put_setting(db, None, "agent_calls_per_hour", "1")
+    put_settings(db, None, {"agent_calls_per_hour": "1"})
     campaign_id = create_campaign_via_api(client, coordinator_headers)
     for _ in range(2):
         patient = add_patient(db)
@@ -87,7 +65,7 @@ def test_the_agent_books_a_callback_into_its_first_free_working_hour(
 def test_a_full_hour_sends_the_callback_to_the_next_free_one(
     db: Session, running: dict[str, object]
 ) -> None:
-    put_setting(db, None, "agent_calls_per_hour", "1")
+    put_settings(db, None, {"agent_calls_per_hour": "1"})
     member_id = running["member"].campaign_member_id
     taken = create_item(db, None, member_id, WorklistItemType.CALLBACK, "First")
     taken.callback_at = hour_start(MONDAY, 8)
@@ -101,7 +79,7 @@ def test_a_full_hour_sends_the_callback_to_the_next_free_one(
 def test_a_person_cannot_put_a_callback_into_a_full_hour(
     client: TestClient, db: Session, staff_coordinator_headers: Headers, running: dict[str, object]
 ) -> None:
-    put_setting(db, None, "agent_calls_per_hour", "1")
+    put_settings(db, None, {"agent_calls_per_hour": "1"})
     member_id = running["member"].campaign_member_id
     taken = create_item(db, None, member_id, WorklistItemType.CALLBACK, "First")
     taken.callback_at = hour_start(MONDAY, 10)

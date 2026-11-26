@@ -4,12 +4,10 @@ from sqlalchemy import func, select
 from app.access import users
 from app.access.models import AppUser
 from app.access.permissions import CATALOG, ROLE_DEFAULTS, effective_permissions
-from app.access.roles import ROLE_LABELS
 from app.api.dependencies import AdminOnly, DbSession, Paging
 from app.api.schemas.access import (
     InvitedUserOut,
     PermissionOption,
-    RoleOption,
     TemporaryPasswordOut,
     UserInvite,
     UserOut,
@@ -34,12 +32,6 @@ def list_users(db: DbSession, _: AdminOnly, paging: Paging) -> Page[UserOut]:
     )
     items = [UserOut.model_validate(row) for row in rows]
     return Page(items=items, total=total, page=paging.page, page_size=paging.page_size)
-
-
-@router.get("/roles")
-def list_roles(_: AdminOnly) -> list[RoleOption]:
-    """The role dropdown on the invite screen."""
-    return [RoleOption(value=role, label=label) for role, label in ROLE_LABELS.items()]
 
 
 @router.post("/invite", status_code=201)

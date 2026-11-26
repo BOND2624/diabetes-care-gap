@@ -82,10 +82,6 @@ def _store(db: Session, actor_id: str, key: str, value: str, previous: str) -> S
     return setting
 
 
-def put_setting(db: Session, actor_id: str, key: str, value: str) -> SystemSetting:
-    return put_settings(db, actor_id, {key: value})[0]
-
-
 def put_settings(db: Session, actor_id: str, values: dict[str, str]) -> list[SystemSetting]:
     """Validates every value, and the calling window as a whole, before anything is saved."""
     if not values:

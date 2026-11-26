@@ -22,7 +22,7 @@ import time as clock
 from argparse import ArgumentParser
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import datetime, time
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
@@ -53,7 +53,7 @@ CHECK_EVERY_SECONDS = 30
 
 
 def run_daily_calls(db: Session, moment: datetime | None = None) -> dict[str, int]:
-    """Queue every running campaign's calls for today; in mock mode, make them now. Callbacks
+    """Queue every running campaign's calls for today and make them now. Callbacks
     booked in the agent's calendar for now go first, and all of it fits in the agent's hour
     (agent_calls_per_hour). Also sends the day-before reminders for tomorrow's visits."""
     queue = get_job_queue()
@@ -63,9 +63,7 @@ def run_daily_calls(db: Session, moment: datetime | None = None) -> dict[str, in
     callbacks = queue_due_callbacks(db, queue, moment, room)
     per_campaign = queue_all_running_campaigns(db, queue, moment, room - callbacks)
     queued = sum(int(str(result["queued"])) for result in per_campaign.values())
-    in_mock_mode = get_settings().provider_mode == "mock"
-    # On Azure the Service Bus worker makes the calls; in mock mode they happen right here.
-    processed = drain_queue(db, queue, pack, moment=moment) if in_mock_mode else 0
+    processed = drain_queue(db, queue, pack, moment=moment)
     reminders = send_due_reminders(db, get_reminder_sender(), pack, moment)
     result = {
         "campaigns": len(per_campaign),
@@ -83,8 +81,7 @@ def run_callbacks(db: Session, moment: datetime | None = None) -> dict[str, int]
     queue = get_job_queue()
     moment = moment or utc_now()
     callbacks = queue_due_callbacks(db, queue, moment)
-    in_mock_mode = get_settings().provider_mode == "mock"
-    processed = drain_queue(db, queue, load_pack(), moment=moment) if in_mock_mode else 0
+    processed = drain_queue(db, queue, load_pack(), moment=moment)
     result = {"callbacks": callbacks, "processed": processed}
     log_audit(db, None, CALLBACKS, "job", "callbacks", _describe(result))
     return result
@@ -122,12 +119,6 @@ def last_run_at(db: Session, action_type: str) -> datetime | None:
         select(func.max(AuditEvent.occurred_at)).where(AuditEvent.action_type == action_type)
     )
     return as_utc(latest).astimezone() if latest is not None else None
-
-
-def last_run_day(db: Session, action_type: str) -> date | None:
-    """The local day a job last ran, from the audit log."""
-    latest = last_run_at(db, action_type)
-    return latest.date() if latest is not None else None
 
 
 def is_due(now: datetime, run_at: time, last_run: datetime | None) -> bool:
