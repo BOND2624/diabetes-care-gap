@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "care-gap-outreach"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.121", "uvicorn[standard]", "pydantic[email]>=2", "pydantic-settings",
+  "sqlalchemy>=2", "alembic", "psycopg[binary]", "pyjwt", "bcrypt", "python-multipart",
+  "websockets", "python-dateutil", "tzdata",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-asyncio", "httpx", "ruff"]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff.lint.per-file-ignores]
+# Brought over from the voice-agent project as written (its style: 120-column lines, optional
+# no-op hooks on the channel base class). Kept verbatim so the two stay easy to compare.
+"app/voice_agent/**" = ["E501", "B905"]
+"app/telephony/**" = ["E501", "B027"]
+"tests/voice_agent/**" = ["E501", "B905"]

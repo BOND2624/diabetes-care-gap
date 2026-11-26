@@ -1,0 +1,2255 @@
+diff --git a/README.md b/README.md
+index df116d0..2fd5d7d 100644
+--- a/README.md
++++ b/README.md
+@@ -354,6 +354,7 @@ You need Python 3.12 and Node 22. On the development machine they are on `D:` (s
+ ```powershell
+ .\.venv\Scripts\python.exe -m alembic upgrade head          # create or update the database
+ .\.venv\Scripts\python.exe -m app.outreach.seed --demo      # first time only: demo users and data
++.\.venv\Scripts\python.exe -m app.outreach.seed --clean     # optional: start campaigns over (see below)
+ $env:AGENT_ENGINE = "scripted"                               # the approved-script agent (no Azure)
+ .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8011
+ ```
+diff --git a/backend/.env.example b/backend/.env.example
+index bd5d183..44c34b0 100644
+--- a/backend/.env.example
++++ b/backend/.env.example
+@@ -64,7 +64,7 @@ REALTIME_TURN_DETECTION=semantic_vad
+ REALTIME_VAD_EAGERNESS=low
+ REALTIME_NOISE_REDUCTION=near_field
+ AGENT_NAME=Asha
+-ORGANIZATION_NAME=Northside Primary Care
++# The clinic's name comes from the domain pack (its one clinic), not from here.
+ CARE_TEAM_PHONE=1-800-555-0100
+ EMERGENCY_NUMBER=911
+ # Hard stop for one conversation, and how long one chat message waits for the agent (seconds).
+diff --git a/backend/README.md b/backend/README.md
+index 13837f8..aee4cd5 100644
+--- a/backend/README.md
++++ b/backend/README.md
+@@ -30,6 +30,15 @@ Coordinator, Staff; temporary passwords printed once), six campaigns in every st
+ (`app/domains/diabetes_care_gaps/seed/simulated_calls.py`), with outcomes, escalations, worklist
+ activity and appointments. It runs once: when campaigns exist it does nothing.
+ 
++### Starting campaigns over
++`python -m app.outreach.seed --clean` removes every campaign, call (attempts, conversations,
++transcripts, coded outcomes), worklist item and appointment. It keeps users, settings, patients,
++their care gaps and the appointment slots, and puts back what the removed rows had changed: every
++slot is free again and every care gap is open again, as the seed loads them. Patients' consent and
++contact details are not touched. It asks for confirmation first; add `--yes` to skip the question
++(e.g. in a script). The run is written to the audit log (`seed.clean`). Afterwards `--demo` can
++load the demo campaigns again.
++
+ ### Scheduled jobs (`app/jobs.py`)
+ Two jobs run once a day:
+ 
+diff --git a/backend/app/conversation/live/engines.py b/backend/app/conversation/live/engines.py
+index f9b72ab..99ce20c 100644
+--- a/backend/app/conversation/live/engines.py
++++ b/backend/app/conversation/live/engines.py
+@@ -13,6 +13,7 @@ without touching the agent, and the agent can change without touching the record
+ 
+ from __future__ import annotations
+ 
++import re
+ from dataclasses import dataclass, field
+ from datetime import date, datetime
+ from time import perf_counter
+@@ -103,7 +104,10 @@ class AgentCallPlanner:
+         from app.voice_agent.config import load_clinic_config
+ 
+         now = utc_now().astimezone(as_zone(self._context.timezone))
+-        asked = parse_callback_text(now, utterance.lower(), load_clinic_config())
++        # A bare "later" names no time ("call me later" is read as today at the default callback
++        # time, which before that hour looked like a real choice): the patient picks one instead.
++        words = re.sub(r"\blater\b", " ", utterance.lower())
++        asked = parse_callback_text(now, words, load_clinic_config())
+         return asked is not None and asked > now
+ 
+ 
+diff --git a/backend/app/conversation/live/realtime_engine.py b/backend/app/conversation/live/realtime_engine.py
+index a8ddb8b..136ed63 100644
+--- a/backend/app/conversation/live/realtime_engine.py
++++ b/backend/app/conversation/live/realtime_engine.py
+@@ -15,6 +15,7 @@ new is how it meets this app's database, which stays the source of truth:
+ from __future__ import annotations
+ 
+ import asyncio
++import re
+ from collections.abc import Callable
+ from datetime import UTC, datetime, timedelta
+ 
+@@ -76,6 +77,7 @@ CARE_GAP_BY_CODE: dict[str, CareGap] = {
+ # Escalation reasons -> this app's escalation outcome codes (each opens a worklist item).
+ ESCALATION_CODE: dict[EscalationReason, str] = {
+     EscalationReason.SAFETY_CONCERN: "ESCALATE_EMERGENCY",
++    EscalationReason.MENTAL_HEALTH_CRISIS: "ESCALATE_CRISIS",
+     EscalationReason.CLINICAL_QUESTION: "ESCALATE_NURSE",
+     EscalationReason.HUMAN_REQUESTED: "ESCALATE_HUMAN_REQUEST",
+     EscalationReason.UNRESOLVED_CONVERSATION: "ESCALATE_CARE_COORDINATOR",
+@@ -88,11 +90,13 @@ ESCALATION_CODE: dict[EscalationReason, str] = {
+ # The flag a transcript line gets when the patient's words caused this escalation.
+ TURN_FLAG: dict[EscalationReason, SafetyFlag] = {
+     EscalationReason.SAFETY_CONCERN: SafetyFlag.EMERGENCY,
++    EscalationReason.MENTAL_HEALTH_CRISIS: SafetyFlag.EMERGENCY,  # as the scripted agent flags it
+     EscalationReason.CLINICAL_QUESTION: SafetyFlag.CLINICAL,
+ }
+ # When the call was escalated, the headline follows the most serious reason.
+ ESCALATED_HEADLINE: list[tuple[EscalationReason, str, str]] = [
+     (EscalationReason.SAFETY_CONCERN, "EMERGENCY_911", "Live human joins now"),
++    (EscalationReason.MENTAL_HEALTH_CRISIS, "CRISIS_988", "Warm transfer to a live human now"),
+     (EscalationReason.CLINICAL_QUESTION, "CLINICAL_ESCALATED", "Nurse to respond today"),
+     (EscalationReason.HUMAN_REQUESTED, "TRANSFERRED_HUMAN", "Warm transfer"),
+     (EscalationReason.BARRIER_SUPPORT, "HUMAN_CALLBACK_SCHEDULED",
+@@ -100,6 +104,7 @@ ESCALATED_HEADLINE: list[tuple[EscalationReason, str, str]] = [
+ ]
+ HANDED_TO_PERSON = {
+     EscalationReason.SAFETY_CONCERN,
++    EscalationReason.MENTAL_HEALTH_CRISIS,
+     EscalationReason.CLINICAL_QUESTION,
+     EscalationReason.HUMAN_REQUESTED,
+ }
+@@ -401,6 +406,10 @@ class RealtimeEngine:
+         if problems:
+             record.add_escalation(EscalationReason.RECORD_NEEDS_REVIEW,
+                                   "Please check this call: " + "; ".join(problems) + ".")
++        if record.disposition is None and _not_the_patient(record):
++            # "Am I speaking with Dana?" "No." and the agent forgot report_unable_to_reach: someone
++            # else answered: not a dropped call (retried at once), not a wrong number (paused).
++            record.disposition = Disposition.UNREACHABLE
+         disposition = record.disposition or (
+             Disposition.ESCALATED if record.escalations else Disposition.INCOMPLETE)
+         headline, status, next_action = self._headline(disposition)
+@@ -488,6 +497,21 @@ class RealtimeEngine:
+         return CallbackPlan(next_action, at=callback.callback_at)
+ 
+ 
++_DENIAL = re.compile(
++    r"^\W*(no|nope|nah|not me|wrong (number|person)|you have the wrong|there'?s no(one| one)|"
++    r"no one by that name|(he|she|they)('s| is| are) not (here|home|available))\b",
++    re.IGNORECASE,
++)
++
++
++def _not_the_patient(record: CallRecord) -> bool:
++    """The person who answered said, at the greeting, that they are not the patient."""
++    if record.identity_verified:
++        return False
++    first = next((e.text for e in record.transcript if e.speaker == Speaker.PATIENT), "")
++    return bool(_DENIAL.search(first))
++
++
+ def _next_action(disposition: Disposition, record: CallRecord) -> NextAction:
+     if record.do_not_contact:
+         return NextAction.DO_NOT_CONTACT
+diff --git a/backend/app/conversation/nodes/navigation.py b/backend/app/conversation/nodes/navigation.py
+index 06c4243..0c19ed7 100644
+--- a/backend/app/conversation/nodes/navigation.py
++++ b/backend/app/conversation/nodes/navigation.py
+@@ -11,6 +11,7 @@ from app.conversation.nodes.picking import pick_day, pick_time
+ from app.conversation.state import CallState, CallStep, RecordedOutcome
+ from app.conversation.tools import CallTools
+ from app.outreach.enums import OutcomeStatus
++from app.voice_agent.domain import availability_words
+ 
+ DATES_OFFERED = 2
+ CONFIRM = Choice("Confirm Booking", "Yes, confirm the booking", "confirm")
+@@ -54,10 +55,13 @@ def _slot_count(count: int) -> str:
+ 
+ 
+ def _dates_text(state: CallState) -> str:
+-    return "; ".join(
+-        f"{day_words(offer.day)}: {_slot_count(len(offer.slots))} available"
++    """'Tuesday 24 November (plenty of times) or Wednesday 25 November (a few times)': how full each
++    day is in words; the exact counts are on the buttons."""
++    days = [
++        f"{offer.day:%A} {day_words(offer.day)} ({availability_words(len(offer.slots))})"
+         for offer in state.offered_dates
+-    )
++    ]
++    return " or ".join(days) if len(days) <= 2 else ", ".join(days[:-1]) + f" or {days[-1]}"
+ 
+ 
+ def _date_choices(state: CallState) -> list[Choice]:
+diff --git a/backend/app/core/config.py b/backend/app/core/config.py
+index 99cd1a9..6c05345 100644
+--- a/backend/app/core/config.py
++++ b/backend/app/core/config.py
+@@ -77,7 +77,8 @@ class Settings(BaseSettings):
+     realtime_vad_eagerness: str = "low"
+     realtime_noise_reduction: str = "near_field"
+     agent_name: str = "Asha"
+-    organization_name: str = "Northside Primary Care"
++    # The clinic's name is not a setting: it comes from the domain pack (its one clinic), so the
++    # agent's introduction and the booked place always match. An old ORGANIZATION_NAME is ignored.
+     care_team_phone: str = "1-800-555-0100"
+     emergency_number: str = "911"
+     # A call or chat lasts at most 10 minutes; at 7 minutes the agent says a few minutes are left.
+diff --git a/backend/app/domains/diabetes_care_gaps/pack.py b/backend/app/domains/diabetes_care_gaps/pack.py
+index ab8f4b2..de7ed4e 100644
+--- a/backend/app/domains/diabetes_care_gaps/pack.py
++++ b/backend/app/domains/diabetes_care_gaps/pack.py
+@@ -11,11 +11,12 @@ from app.domains.diabetes_care_gaps.seed.care_gaps import (
+ )
+ from app.domains.diabetes_care_gaps.seed.simulated_calls import SIMULATED_CALLS
+ from app.domains.diabetes_care_gaps.seed.synthetic_patients import build_synthetic_patients
+-from app.domains.diabetes_care_gaps.seed.synthetic_slots import build_synthetic_slots
++from app.domains.diabetes_care_gaps.seed.synthetic_slots import CLINIC_NAME, build_synthetic_slots
+ from app.outreach.pack import DomainPack
+ 
+ PACK = DomainPack(
+     name="diabetes_care_gaps",
++    clinic_name=CLINIC_NAME,
+     rules=RULES,
+     care_gap_types=CARE_GAP_TYPES,
+     services=SERVICES,
+diff --git a/backend/app/domains/diabetes_care_gaps/scripts/approved_text.py b/backend/app/domains/diabetes_care_gaps/scripts/approved_text.py
+index 632a322..56a030e 100644
+--- a/backend/app/domains/diabetes_care_gaps/scripts/approved_text.py
++++ b/backend/app/domains/diabetes_care_gaps/scripts/approved_text.py
+@@ -6,8 +6,10 @@ contractions, one question at a time. The safety lines (emergency, crisis) keep
+ meaning and numbers.
+ """
+ 
++from app.domains.diabetes_care_gaps.seed.synthetic_slots import CLINIC_NAME
++
+ _ENGLISH = {
+-    "greeting": "Hi, this is a call from Northside Primary Care for {first_name}. "
++    "greeting": f"Hi, this is a call from {CLINIC_NAME} for {{first_name}}. "
+     "Am I speaking with {first_name}?",
+     "disclosure_and_verify": "Thanks! Just so you know, I'm a virtual assistant using artificial "
+     "intelligence, and you can ask for a person any time. Before we go on, could you tell me "
+@@ -26,16 +28,18 @@ _ENGLISH = {
+     "question_last_visit": "Okay. Have you already had this done in the last year?",
+     "question_has_provider": "And do you have a doctor or clinic you usually see for this?",
+     "barrier_question": "Is there anything that might make it hard to get to the appointment?",
+-    "barrier_ack": "Thanks for telling me, I'll ask our care team to help with that.",
++    "barrier_ack": "Thanks for telling me, I'm sorry about that. I've noted it so our care team "
++    "can help, and let's see if there's a time that works for you.",
+     "offer_slots": "I can offer {slots}. Which one works best for you?",
+     "offer_retry": "Sorry, which one would you like: the first, the second or the third?",
+     "read_back": "Okay, that's {slot}. Does that sound right?",
+     # Chat: concrete dates first (with how many times each has), then that day's times.
+-    "offer_dates": "The next available appointment dates are: {dates}. Which date works for "
++    "offer_dates": "The next days with free times are {dates}. Which day works for "
+     "you?",
+-    "date_retry": "Sorry, which date would you like: {dates}?",
+-    "offer_times": "Available times on {day}: {times}. Which time would you like?",
+-    "time_retry": "Sorry, which time on {day} would you like: {times}?",
++    "date_retry": "Sorry, which day would you like: {dates}?",
++    # The times themselves are the buttons under this line: reading them all out is a wall of text.
++    "offer_times": "Here are the free times on {day}. Which one would you like?",
++    "time_retry": "Sorry, which time on {day} would you like? Just pick one of the times below.",
+     "confirm_slot": "You selected {slot}. Shall I confirm this booking?",
+     # Chat: a callback the patient chooses from the agent's free call times.
+     "offer_call_dates": "Of course. I can call you back on: {dates}. Which day suits you?",
+@@ -77,7 +81,7 @@ _ENGLISH = {
+     "Lifeline, any time, day or night. I'm connecting you with someone now, and I'll stay on "
+     "the line.",
+     # Sent the day before a booked visit (SMS or an automated call). No clinical content.
+-    "appointment_reminder": "Hi {first_name}, it's Northside Primary Care with a quick reminder "
++    "appointment_reminder": f"Hi {{first_name}}, it's {CLINIC_NAME} with a quick reminder "
+     "about your visit {slot}. Your confirmation number is {confirmation_id}. If you need to "
+     "change it, just call the number on your member ID card.",
+ }
+diff --git a/backend/app/outreach/clean.py b/backend/app/outreach/clean.py
+new file mode 100644
+index 0000000..051dfee
+--- /dev/null
++++ b/backend/app/outreach/clean.py
+@@ -0,0 +1,73 @@
++"""Clears everything campaigns produced, keeping patients, slots, users and settings.
++
++`python -m app.outreach.seed --clean` uses it. Removed: campaigns (with their care gaps and
++members), every call (outreach attempts, conversations, transcript turns, coded outcomes), the
++worklist, and appointments, which belong to a campaign member and so cannot outlive the campaign.
++Kept: users, settings, patients and their care gaps, appointment slots, the lookup tables and the
++audit log. What the removed rows had changed is put back: every slot is free again and every
++care gap is open again, as the seed loads them. One transaction: all of it or nothing.
++"""
++
++from sqlalchemy import delete, func, select, update
++from sqlalchemy.orm import Session
++
++from app.access.audit import log_audit
++from app.core.database import utc_now
++from app.outreach.enums import CareGapStatus, SlotStatus
++from app.outreach.models import (
++    Appointment,
++    AppointmentSlot,
++    CallOutcome,
++    Campaign,
++    CampaignCareGap,
++    CampaignMember,
++    Conversation,
++    ConversationTurn,
++    OutreachAttempt,
++    PatientCareGap,
++    WorklistItem,
++)
++
++# Children before parents, so no foreign key is ever left pointing at a removed row.
++REMOVED = (
++    ("conversation_turns", ConversationTurn),
++    ("call_outcomes", CallOutcome),
++    ("appointments", Appointment),
++    ("worklist_items", WorklistItem),
++    ("conversations", Conversation),
++    ("outreach_attempts", OutreachAttempt),
++    ("campaign_members", CampaignMember),
++    ("campaign_care_gaps", CampaignCareGap),
++    ("campaigns", Campaign),
++)
++
++
++def _count(db: Session, model: type) -> int:
++    return db.scalar(select(func.count()).select_from(model)) or 0
++
++
++def clean_campaign_data(db: Session, actor_id: str | None = None) -> dict[str, int]:
++    """Removes the campaign data and returns how many rows of each kind went (plus the slots
++    freed and care gaps reopened). The caller commits."""
++    counts = {name: _count(db, model) for name, model in REMOVED}
++    for _, model in REMOVED:
++        db.execute(delete(model))
++    counts["slots_freed"] = db.execute(
++        update(AppointmentSlot)
++        .where(AppointmentSlot.slot_status != SlotStatus.AVAILABLE)
++        .values(slot_status=SlotStatus.AVAILABLE, updated_by=actor_id, updated_at=utc_now())
++    ).rowcount
++    counts["care_gaps_reopened"] = db.execute(
++        update(PatientCareGap)
++        .where(PatientCareGap.status != CareGapStatus.OPEN)
++        .values(status=CareGapStatus.OPEN, updated_by=actor_id, updated_at=utc_now())
++    ).rowcount
++    log_audit(
++        db,
++        actor_id,
++        "seed.clean",
++        "system",
++        "campaign_data",
++        ", ".join(f"{name}: {count}" for name, count in counts.items()),
++    )
++    return counts
+diff --git a/backend/app/outreach/outcome_catalog.py b/backend/app/outreach/outcome_catalog.py
+index 4261cfd..cf5b0ab 100644
+--- a/backend/app/outreach/outcome_catalog.py
++++ b/backend/app/outreach/outcome_catalog.py
+@@ -46,3 +46,5 @@ OUTCOME_CODES: list[tuple[str, OutcomeCategory, str]] = [
+ ]
+ 
+ SUPPRESSING_OUTCOME_CODE = "DNC"
++# The patient says the care was done elsewhere: a person checks the records (a follow-up item).
++SELF_REPORT_OUTCOME_CODE = "SELF_REPORT_PENDING_VERIFICATION"
+diff --git a/backend/app/outreach/outcomes.py b/backend/app/outreach/outcomes.py
+index 2dc33ec..1de81cc 100644
+--- a/backend/app/outreach/outcomes.py
++++ b/backend/app/outreach/outcomes.py
+@@ -18,8 +18,8 @@ from app.outreach.models import (
+     OutreachAttempt,
+     Patient,
+ )
+-from app.outreach.outcome_catalog import SUPPRESSING_OUTCOME_CODE
+-from app.outreach.worklist import create_escalation_once
++from app.outreach.outcome_catalog import SELF_REPORT_OUTCOME_CODE, SUPPRESSING_OUTCOME_CODE
++from app.outreach.worklist import create_escalation_once, create_verification_once
+ 
+ 
+ @dataclass(frozen=True)
+@@ -106,6 +106,9 @@ def record_outcomes(
+             )
+         if code.outcome_code == SUPPRESSING_OUTCOME_CODE:
+             _suppress_patient(db, actor_id, attempt.campaign_member_id)
++        if code.outcome_code == SELF_REPORT_OUTCOME_CODE:
++            # "Already done" closes the outreach; a person confirms it from the records.
++            create_verification_once(db, actor_id, attempt.campaign_member_id, conversation_id)
+     return saved
+ 
+ 
+diff --git a/backend/app/outreach/pack.py b/backend/app/outreach/pack.py
+index 54fda53..1e5f760 100644
+--- a/backend/app/outreach/pack.py
++++ b/backend/app/outreach/pack.py
+@@ -24,6 +24,8 @@ class PackRules:
+ @dataclass(frozen=True)
+ class DomainPack:
+     name: str
++    # The one clinic: the agent introduces itself with this name and books every visit there.
++    clinic_name: str
+     rules: PackRules
+     care_gap_types: dict[str, str]  # code -> label
+     services: dict[str, str]  # appointment service code -> label (every slot has one)
+diff --git a/backend/app/outreach/seed.py b/backend/app/outreach/seed.py
+index a24c34d..e445238 100644
+--- a/backend/app/outreach/seed.py
++++ b/backend/app/outreach/seed.py
+@@ -1,5 +1,6 @@
+ """Loads the pack's synthetic data and the first Admin: python -m app.outreach.seed"""
+ 
++import sys
+ from argparse import ArgumentParser
+ 
+ from sqlalchemy import select
+@@ -84,6 +85,34 @@ def show_admin_password(password: str) -> None:
+     print(f"Temporary password (shown once): {password}")
+ 
+ 
++def clean(confirmed: bool = False) -> None:
++    """--clean: campaigns, calls, worklist and appointments go; patients, slots, users and
++    settings stay. Asks first, unless --yes (it cannot be undone)."""
++    from app.outreach.clean import clean_campaign_data
++
++    if not confirmed:
++        if not sys.stdin.isatty():
++            print("Refusing to clean without confirmation: add --yes to run it non-interactively.")
++            raise SystemExit(1)
++        answer = input(
++            "This permanently removes every campaign, call, worklist item and appointment.\n"
++            "Patients, appointment slots, users and settings are kept. Continue? [y/N] "
++        )
++        if answer.strip().lower() not in ("y", "yes"):
++            print("Nothing was changed.")
++            return
++    with sessionmaker(bind=get_engine())() as db:
++        counts = clean_campaign_data(db)
++        db.commit()
++    print("Removed:")
++    for name, count in counts.items():
++        if name not in ("slots_freed", "care_gaps_reopened"):
++            print(f"  {name}: {count}")
++    print(f"Slots made free again: {counts['slots_freed']}")
++    print(f"Care gaps reopened: {counts['care_gaps_reopened']}")
++    print("Kept: patients, appointment slots, users and settings.")
++
++
+ def main() -> None:
+     parser = ArgumentParser(description="Load dummy data and create the first Admin.")
+     parser.add_argument(
+@@ -96,12 +125,26 @@ def main() -> None:
+         action="store_true",
+         help="Only give the first Admin a new temporary password",
+     )
++    parser.add_argument(
++        "--clean",
++        action="store_true",
++        help="Remove campaigns, calls, the worklist and appointments; keep patients, slots (all "
++        "made free again), users and settings",
++    )
++    parser.add_argument(
++        "--yes",
++        action="store_true",
++        help="With --clean: do not ask for confirmation",
++    )
+     parser.add_argument(
+         "--sample-worklist",
+         action="store_true",
+         help="Only add open sample callbacks and follow-ups for patients in running campaigns",
+     )
+     args = parser.parse_args()
++    if args.clean:
++        clean(confirmed=args.yes)
++        return
+     if args.sample_worklist:
+         from app.conversation.demo_seed import add_sample_worklist
+ 
+diff --git a/backend/app/outreach/worklist.py b/backend/app/outreach/worklist.py
+index 3d3db7f..6db93bc 100644
+--- a/backend/app/outreach/worklist.py
++++ b/backend/app/outreach/worklist.py
+@@ -69,6 +69,35 @@ def create_item(
+     return auto_assign(db, actor_id, item)
+ 
+ 
++VERIFY_SELF_REPORT_REASON = "Patient says the care is already done: get the records to confirm it"
++
++
++def create_verification_once(
++    db: Session, actor_id: str | None, campaign_member_id: str, conversation_id: str | None
++) -> WorklistItem | None:
++    """The patient said the care was already done elsewhere. The call closes their outreach, but
++    the care gap stays open until someone sees the records; this item asks a person to do that.
++    One open item per patient, however many calls repeat it. None when one is already open."""
++    already_open = db.scalar(
++        select(WorklistItem.worklist_item_id).where(
++            WorklistItem.campaign_member_id == campaign_member_id,
++            WorklistItem.item_type == WorklistItemType.FOLLOW_UP,
++            WorklistItem.reason == VERIFY_SELF_REPORT_REASON,
++            WorklistItem.status != WorklistStatus.RESOLVED,
++        )
++    )
++    if already_open is not None:
++        return None
++    return create_item(
++        db,
++        actor_id,
++        campaign_member_id,
++        WorklistItemType.FOLLOW_UP,
++        VERIFY_SELF_REPORT_REASON,
++        source_conversation_id=conversation_id,
++    )
++
++
+ def _with_reason(current: str, reason: str) -> str:
+     """Adds a reason once, keeping the earlier ones, within the column's length."""
+     if reason in current.split(REASON_SEPARATOR):
+diff --git a/backend/app/voice_agent/config.py b/backend/app/voice_agent/config.py
+index f9baae3..908823a 100644
+--- a/backend/app/voice_agent/config.py
++++ b/backend/app/voice_agent/config.py
+@@ -93,11 +93,17 @@ def load_clinic_config() -> ClinicConfig:
+     return load_clinic(CLINIC_FILE)
+ 
+ 
++def _clinic_name() -> str:
++    from app.outreach.pack import load_pack
++
++    return load_pack().clinic_name
++
++
+ def agent_settings(settings: Settings | None = None) -> AgentSettings:
+     settings = settings or get_settings()
+     return AgentSettings(
+         agent_name=settings.agent_name,
+-        organization_name=settings.organization_name,
++        organization_name=_clinic_name(),
+         care_team_phone=settings.care_team_phone,
+         emergency_number=settings.emergency_number,
+         max_call_seconds=settings.max_call_seconds,
+diff --git a/backend/app/voice_agent/domain.py b/backend/app/voice_agent/domain.py
+index 23bdfa9..c0980e0 100644
+--- a/backend/app/voice_agent/domain.py
++++ b/backend/app/voice_agent/domain.py
+@@ -67,7 +67,8 @@ class Disposition(StrEnum):
+ 
+ 
+ class EscalationReason(StrEnum):
+-    SAFETY_CONCERN = "safety_concern"
++    SAFETY_CONCERN = "safety_concern"                     # a physical emergency: call 911 now
++    MENTAL_HEALTH_CRISIS = "mental_health_crisis"         # thoughts of self-harm: 988, and a person now
+     CLINICAL_QUESTION = "clinical_question"
+     HUMAN_REQUESTED = "human_requested"
+     UNRESOLVED_CONVERSATION = "unresolved_conversation"
+@@ -86,6 +87,7 @@ class Priority(StrEnum):
+ 
+ ESCALATION_PRIORITY: dict[EscalationReason, Priority] = {
+     EscalationReason.SAFETY_CONCERN: Priority.URGENT,
++    EscalationReason.MENTAL_HEALTH_CRISIS: Priority.URGENT,
+     EscalationReason.CLINICAL_QUESTION: Priority.HIGH,
+     EscalationReason.HUMAN_REQUESTED: Priority.NORMAL,
+     EscalationReason.UNRESOLVED_CONVERSATION: Priority.NORMAL,
+@@ -226,6 +228,26 @@ def spoken_time(moment: datetime) -> str:
+     return f"{clock} {part}"
+ 
+ 
++def availability_words(count: int) -> str:
++    """How full a day is, the way a person says it, instead of a number of slots."""
++    if count >= 10:
++        return "plenty of times"
++    if count >= 5:
++        return "some times"
++    if count >= 2:
++        return "a few times"
++    return "just one time left"
++
++
++def spread_out(items: list, wanted: int = 3) -> list:
++    """Up to `wanted` items spread across the list (first, middle, last): a morning, a midday and an
++    afternoon time, rather than the first three of the day."""
++    if len(items) <= wanted:
++        return list(items)
++    step = (len(items) - 1) / (wanted - 1)
++    return [items[round(i * step)] for i in range(wanted)]
++
++
+ def spoken_moment(moment: datetime) -> str:
+     """A day and time the way people say it: 'Monday, November 23rd at 9 in the morning'."""
+     return f"{moment:%A, %B} {_ordinal(moment.day)} at {spoken_time(moment)}"
+diff --git a/backend/app/voice_agent/guardrails.py b/backend/app/voice_agent/guardrails.py
+index dd3bda7..9dadad2 100644
+--- a/backend/app/voice_agent/guardrails.py
++++ b/backend/app/voice_agent/guardrails.py
+@@ -22,6 +22,7 @@ from app.voice_agent.text import compile_patterns, matches_any, normalize
+ 
+ class SafetyConcern(StrEnum):
+     EMERGENCY = "emergency"
++    CRISIS = "crisis"   # thoughts of self-harm or suicide (988), not a physical emergency (911)
+     OPT_OUT = "opt_out"
+     HUMAN_REQUESTED = "human_requested"
+     CLINICAL_QUESTION = "clinical_question"
+@@ -35,11 +36,17 @@ _CONCERN_RULES: list[tuple[SafetyConcern, tuple[str, ...]]] = [
+     (SafetyConcern.EMERGENCY, (
+         r"chest pains?", r"can't breathe", r"cannot breathe", r"can not breathe", r"trouble breathing",
+         r"short of breath", r"\bfaint(ed|ing)?\b", r"passing out", r"passed out", r"unconscious", r"seizure",
+-        r"\bstroke\b", r"kill myself", r"suicid", r"want to die", r"end my life", r"hurt myself",
++        r"\bstroke\b",
+         r"low blood sugar", r"sugar is (very |really |too )?low", r"hypoglyc",
+         r"(this is|it's|it is|i have|i'm having|having) an? (medical )?emergency", r"medical emergency",
+         r"ambulance",
+     )),
++    # Same words as the approved-script agent's crisis list, so both agents treat them the same way.
++    (SafetyConcern.CRISIS, (
++        r"kill myself", r"suicid", r"want to die", r"end my life", r"take my (own )?life", r"hurt myself",
++        r"harm myself", r"better off without me", r"(don't|do not) want to (be here|live|be alive)",
++        r"end it all",
++    )),
+     (SafetyConcern.OPT_OUT, (
+         r"stop calling", r"(don't|do not|never) (call|phone|contact) (me )?(again|anymore|any more|ever)",
+         r"(remove|take) me (off|from)", r"unsubscribe", r"(don't|do not) (want|wish) (to be|any more|any) "
+diff --git a/backend/app/voice_agent/prompt.py b/backend/app/voice_agent/prompt.py
+index d5819ab..0e58e28 100644
+--- a/backend/app/voice_agent/prompt.py
++++ b/backend/app/voice_agent/prompt.py
+@@ -58,8 +58,12 @@ First name: {name}. You know nothing else about this person until verify_identit
+ 1. GREETING. The call has already opened with: "{build_opening_line(agent_name=agent_name, organization_name=organization_name, patient_first_name=name)}"
+ 2. IDENTITY. If the person confirms they are {name} (e.g. "yes", "yep", "speaking"), ask for their date of birth
+    to protect their privacy. Do not say "great" or thank them by name yet: you don't know who they are.
+-   - Wrong number: call report_unable_to_reach(reason="wrong_number").
+-   - Someone else answered and {name} is not available: call report_unable_to_reach(reason="not_available").
++   - They say no, it isn't {name} (e.g. "no", "wrong person"), or it's a wrong number: call
++     report_unable_to_reach (reason="wrong_number" if nobody called {name} lives there, else "not_available"),
++     say a short, polite goodbye, then call end_call. The call is OVER: never ask that person for a date of
++     birth or anything else, even if they say something more.
++   - Someone else answered and {name} is not available: call report_unable_to_reach(reason="not_available"),
++     say goodbye, then end_call.
+    - It IS {name} but they are busy and ask to be called back: say you'll be quick, still ask for the date of
+      birth (you need it to arrange the callback), and after verify_identity succeeds call request_callback with
+      the time they asked for. If they won't give it, call report_unable_to_reach(reason="not_available").
+@@ -79,20 +83,26 @@ First name: {name}. You know nothing else about this person until verify_identit
+    - It was ALREADY DONE elsewhere: call record_care_already_completed(patient_words=<their words>), then close.
+      "No" or "not yet" means it is NOT done: never call that tool then.
+    - They name a barrier (cost, transport, time off work, prescriptions, understanding instructions, language):
+-     call record_barriers with ONLY what they said, their own words in patient_words.
+-     * If it is something they can't solve themselves (they can't afford it, have no way to get there, can't
+-       take time off, can't get their prescription, don't understand what to do, need another language): don't
+-       offer a booking. Call escalate_to_human(reason="barrier_support", transfer_now=false, details=<the barrier
+-       in a few words>, patient_words=<their words>), tell them a care navigator from the team will call them
+-       to help with it, then close (step 8).
+-     * If they can manage it (for example "mornings are hard, I work"): go on to step 7 and find a time that works.
++     call record_barriers with ONLY what they said, their own words in patient_words. Then, BEFORE any hand-off,
++     acknowledge it kindly and ask whether booking a time now would help them get it done, e.g. "I'm sorry,
++     that's tough. If I booked a time that suits you, do you think you'd be able to make it?"
++     * Yes (a time or day that works would do it): go on to step 7 and book. Once booked, if the barrier could
++       still get in the way (e.g. paying for it, getting there), offer that someone from the team can help with
++       it; if they'd like that, call escalate_to_human(reason="barrier_support", transfer_now=false,
++       details=<the barrier in a few words>, patient_words=<their words>).
++     * No (even with a booking they couldn't go, e.g. no way to get there at all, can't afford it): tell them
++       you've noted it and someone from the care team will contact them to help. Call escalate_to_human(
++       reason="barrier_support", transfer_now=false, details=<the barrier in a few words>,
++       patient_words=<their words>), then close (step 8).
+    - Nothing, they forgot, or they just haven't got round to it: go on to step 7.
+ 7. OFFER TO BOOK. Offer to book it now ("Would you like me to book it for you now?").
+-   - Yes: FIRST call find_appointment_slots() with no date. It returns the next two dates that have free
+-     appointments and how many slots each has. Tell them those two dates with their counts and ask which date
+-     suits them. NEVER ask whether mornings or afternoons are better.
+-     * When they choose a date, call find_appointment_slots(date=<that date, YYYY-MM-DD>) and tell them that
+-       day's free times; ask which time they'd like.
++   - Yes: FIRST call find_appointment_slots() with no date. It returns the next two days with free times and
++     how busy each is ("plenty of times", "a few times"). Its "next" says how to offer them: in a chat they are
++     buttons, so one short sentence; on a call, say the two days with how busy each is, in words. Never say a
++     number of slots, and NEVER ask whether mornings or afternoons are better.
++     * When they choose a date, call find_appointment_slots(date=<that date, YYYY-MM-DD>). In a chat the times
++       are buttons: don't read them out. On a call, offer only the two or three suggested times it gives and
++       say other times are free too. Ask which time they'd like.
+      * When they choose a time, repeat the date and time and ask them to confirm ("You selected Friday the
+        twenty-first at two. Shall I confirm the booking?"). Only after a clear yes, call book_appointment ONCE
+        with that slot_id (booking another slot later CHANGES the booking). If they want another slot, offer
+@@ -133,9 +143,13 @@ Your output is only the final reply (or a tool call). Never output your reasonin
+ - MEDICAL ADVICE: Never diagnose, interpret symptoms, results or readings, or advise on medicines, doses, diet
+   or treatment, even if asked repeatedly or "roughly". Call escalate_to_human(reason="clinical_question",
+   transfer_now=false, patient_words=<their question>), then follow its "next". Only for a question they ASKED.
+-- EMERGENCY: chest pain, trouble breathing, fainting, confusion, shaking or sweating with low sugar, stroke
+-  signs, or thoughts of self-harm: tell them to hang up and call {emergency_number} or go to the nearest
+-  emergency room, call escalate_to_human(reason="safety_concern", transfer_now=false), then end_call.
++- EMERGENCY: chest pain, trouble breathing, fainting, confusion, shaking or sweating with low sugar, or stroke
++  signs: tell them to hang up and call {emergency_number} or go to the nearest emergency room, call
++  escalate_to_human(reason="safety_concern", transfer_now=false), then end_call.
++- CRISIS: thoughts of self-harm or suicide (e.g. "I want to die", "I don't want to be here"): don't hang up on
++  them and don't send them to the emergency number. Call escalate_to_human(reason="mental_health_crisis",
++  transfer_now=true, patient_words=<their words>) at once and say the crisis line it returns (988, the Suicide
++  and Crisis Lifeline); a person from the care team takes the call.
+ - OPT-OUT: If they ask not to be called again, call record_refusal(do_not_contact=true), confirm, say goodbye,
+   then end_call. Do not try to persuade them.
+ - HUMAN: If they ask for a person, call escalate_to_human(reason="human_requested", transfer_now=true,
+@@ -214,15 +228,26 @@ Agent: [calls save_answer("needs_reminder", patient_words="yes please")]
+ Agent: Will do. Thanks so much, {name}, take care. Bye now!
+ Agent: [calls end_call]
+ 
+-# EXAMPLE: A BARRIER THEY CAN'T SOLVE (style reference only)
++# EXAMPLE: A BARRIER, BOOKED ANYWAY (style reference only)
++Agent: Has anything made it hard to get it done?
++Caller: I couldn't go last time because I had no vehicle.
++Agent: [calls save_answer("reason_not_done", patient_words="I couldn't go last time because I had no vehicle"),
++        record_barriers(["transportation"], patient_words="I couldn't go last time because I had no vehicle")]
++Agent: Oh, that's tough, I'm sorry. If I booked a time that suits you, do you think you'd be able to make it?
++Caller: yes, if it's on a weekday my son can drive me
++Agent: [calls find_appointment_slots() and goes on to book, as in step 7]
++
++# EXAMPLE: A BARRIER A BOOKING DOESN'T SOLVE (style reference only)
+ Agent: Has anything made it hard to get it done?
+ Caller: I don't have money to travel to the hospital.
+ Agent: [calls save_answer("reason_not_done", patient_words="I don't have money to travel to the hospital"),
+-        record_barriers(["cost", "transportation"], patient_words="I don't have money to travel to the hospital"),
+-        escalate_to_human(reason="barrier_support", transfer_now=false, details="can't afford travel",
++        record_barriers(["cost", "transportation"], patient_words="I don't have money to travel to the hospital")]
++Agent: I'm sorry, that's really hard. If I booked a time that suits you, do you think you'd be able to make it?
++Caller: no, I just can't afford to get there
++Agent: [calls escalate_to_human(reason="barrier_support", transfer_now=false, details="can't afford travel",
+         patient_words="I don't have money to travel to the hospital")]
+-Agent: I understand, thank you for telling me. A care navigator from our team will call you to help with getting
+-       there. Thank you, {name}. Goodbye.
++Agent: I understand. I've noted that, and someone from our care team will contact you to help with getting there.
++       Thank you, {name}. Take care, bye now.
+ Agent: [calls end_call]
+ 
+ # EXAMPLE: BUSY RIGHT NOW (style reference only)
+diff --git a/backend/app/voice_agent/realtime/session.py b/backend/app/voice_agent/realtime/session.py
+index 5cf1adc..0e70e60 100644
+--- a/backend/app/voice_agent/realtime/session.py
++++ b/backend/app/voice_agent/realtime/session.py
+@@ -50,6 +50,10 @@ _REPEAT_OVERLAP = 0.66
+ _MIN_WORDS_FOR_REPEAT = 3
+ _EXPECTED_ERROR_CODES = {"response_cancel_not_active", "conversation_already_has_active_response"}
+ 
++# A farewell that ends the call. Stricter than the toolkit's goodbye check: "let me take care of this"
++# or "have a good one" mid-sentence must not hang up on the patient.
++_FAREWELL = re.compile(r"\b(good ?bye|bye now|bye[- ]bye)\b|\bbye[.!]*\s*$", re.IGNORECASE)
++
+ 
+ class RealtimeAgentSession:
+     def __init__(
+@@ -92,6 +96,7 @@ class RealtimeAgentSession:
+         self._rephrases = 0                         # agent replies blocked and re-asked in this call
+         self._closing_control: CallControl | None = None   # how to end once the code's closing line is said
+         self._last_agent_line = ""
++        self._said_goodbye = False                 # the agent said farewell in this response (the call ends)
+         self._spoke_since_patient = True            # text calls: has the agent said anything since the patient?
+         self._nudges = 0
+ 
+@@ -144,6 +149,7 @@ class RealtimeAgentSession:
+ 
+     async def _on_patient_text(self, text: str) -> None:
+         self._spoke_since_patient, self._nudges = False, 0
++        self._said_goodbye = False
+         await self._log_line(Speaker.PATIENT, text)
+         self._waiting_since = time.perf_counter()
+         intervention = self._monitor.check_patient(text)
+@@ -253,13 +259,16 @@ class RealtimeAgentSession:
+         if text:
+             self._reply_parts.append(text)
+ 
+-    async def _send_reply(self, *, ending: bool = False) -> None:
++    async def _send_reply(self, *, ending: bool = False, answer_follows: bool = False) -> None:
+         """Text mode: deliver everything the agent said in this response as ONE message. The code removes
+         repeated sentences, adds the booked time / callback time if the agent left it out, and a goodbye
+         if the call ends here."""
+         if not self._reply_parts:
+             return
+-        reply, self._reply_parts = without_repeats(" ".join(self._reply_parts)), []
++        said, self._reply_parts = without_repeats(" ".join(self._reply_parts)), []
++        reply = without_narration(said)
++        if answer_follows and only_narration(said):
++            return  # "let me check..." with a tool call: the answer comes in the next response
+         reply = self._toolkit.apply_confirmations(reply, ending=ending)
+         await self._channel.send_agent_text(reply)
+         await self._log_line(Speaker.AGENT, reply)
+@@ -293,12 +302,17 @@ class RealtimeAgentSession:
+             await self._resolve(intervention)
+             return
+ 
+-        await self._send_reply(ending=self._toolkit.pending_control is not None)
++        await self._send_reply(ending=self._toolkit.pending_control is not None,
++                               answer_follows=self._tool_results_pending and not self._toolkit.pending_control)
+         if self._delivering:                           # our fixed line has been spoken
+             intervention, self._delivering = self._delivering, None
+             await self._after_delivery(intervention)
+         elif self._toolkit.pending_control:            # a tool asked to hang up or transfer
+             await self._close(self._toolkit.pending_control)
++        elif self._said_goodbye:                       # it said goodbye but forgot end_call: the call ends
++            self._said_goodbye = False
++            self._toolkit.end_call()
++            await self._close(self._toolkit.pending_control)
+         elif self._tool_results_pending:               # let the model react to the tool results
+             self._tool_results_pending = False
+             await self._start_response()
+@@ -375,7 +389,8 @@ class RealtimeAgentSession:
+ 
+     async def _after_delivery(self, intervention: Intervention) -> None:
+         if intervention.end_call:
+-            await self._finish(self._closing_control or CallControl.HANG_UP)
++            default = CallControl.TRANSFER_TO_HUMAN if intervention.transfer else CallControl.HANG_UP
++            await self._finish(self._closing_control or default)
+         else:
+             await self._channel.agent_turn_finished()
+ 
+@@ -422,6 +437,8 @@ class RealtimeAgentSession:
+         if speaker == Speaker.AGENT:
+             self._last_agent_line = text
+             self._spoke_since_patient = True
++            if _FAREWELL.search(text):
++                self._said_goodbye = True
+             self._toolkit.note_agent_said(text)      # e.g. the booked time was read out: no need to add it
+         await self._channel.show_transcript(speaker.value, text.strip())
+ 
+@@ -431,6 +448,30 @@ class RealtimeAgentSession:
+             self._waiting_since = None
+ 
+ 
++# The agent saying what it is about to do ("I'm going to verify your details now", "let me check what
++# times are open", "let me just confirm that, then we'll lock it in"): filler in a chat, where the result
++# follows straight away. The prompt forbids it; the code removes what still slips through.
++_NARRATION = re.compile(
++    r"^(?:(?:sure|nice|okay|ok|alright|all right|right|great|so|now|thanks|thank you)[,!.]?\s+)?"
++    r"(?:i'?m (?:just )?going to|i'?ll (?:just )?(?:try|verify|check|confirm|look|get|pull|note|record|save|"
++    r"go ahead|take care|see)|let me (?:just )?(?:check|verify|confirm|look|see|note|record|pull|take care|get|"
++    r"try|find|quickly)|one moment|bear with me|give me (?:a|one) (?:moment|second|sec))\b",
++    re.IGNORECASE,
++)
++
++
++def only_narration(text: str) -> bool:
++    sentences = [part for part in re.split(r"(?<=[.!?])\s+", text.strip()) if part]
++    return bool(sentences) and all(_NARRATION.search(sentence) for sentence in sentences)
++
++
++def without_narration(text: str) -> str:
++    """Drops sentences that only narrate what the agent is doing; never empties the reply."""
++    sentences = [part for part in re.split(r"(?<=[.!?])\s+", text.strip()) if part]
++    kept = [sentence for sentence in sentences if not _NARRATION.search(sentence)]
++    return " ".join(kept) if kept else text.strip()
++
++
+ def without_repeats(text: str) -> str:
+     """'Could you tell me your date of birth? Could you tell me your date of birth?' -> said once.
+     A sentence that repeats (or nearly repeats) a LATER one in the same reply is dropped; the later wording wins."""
+diff --git a/backend/app/voice_agent/record_audit.py b/backend/app/voice_agent/record_audit.py
+index cb3eacb..2abdaeb 100644
+--- a/backend/app/voice_agent/record_audit.py
++++ b/backend/app/voice_agent/record_audit.py
+@@ -14,7 +14,8 @@ from app.voice_agent.evidence import Evidence, claims_done
+ 
+ # Escalations the patient causes: they must be backed by the patient's words.
+ PATIENT_DRIVEN_ESCALATIONS = {EscalationReason.CLINICAL_QUESTION, EscalationReason.HUMAN_REQUESTED,
+-                              EscalationReason.SAFETY_CONCERN, EscalationReason.BARRIER_SUPPORT}
++                              EscalationReason.SAFETY_CONCERN, EscalationReason.MENTAL_HEALTH_CRISIS,
++                              EscalationReason.BARRIER_SUPPORT}
+ _OUTCOMES_THAT_ALLOW_A_BOOKING = {Disposition.APPOINTMENT_SCHEDULED, Disposition.ESCALATED}
+ _OUTCOMES_THAT_ALLOW_OPT_OUT = {Disposition.REFUSED, Disposition.ESCALATED}
+ 
+diff --git a/backend/app/voice_agent/safety_messages.py b/backend/app/voice_agent/safety_messages.py
+index 86405df..41f003b 100644
+--- a/backend/app/voice_agent/safety_messages.py
++++ b/backend/app/voice_agent/safety_messages.py
+@@ -13,6 +13,12 @@ class SafetyMessages:
+         return (f"This sounds like it may be an emergency. Please hang up and call {self.emergency_number} "
+                 f"right away, or go to the nearest emergency room. I'm alerting our care team now.")
+ 
++    def crisis(self) -> str:
++        """Thoughts of self-harm: the same words as the approved-script agent's crisis line."""
++        return ("I'm really sorry you're feeling this way. You're not alone, and I want to make sure you get "
++                "support right now. You can call or text 988, the Suicide and Crisis Lifeline, any time, day or "
++                "night. I'm connecting you with someone from our care team now.")
++
+     def medical_advice_blocked(self) -> str:
+         return ("That's a good one for a nurse, I'm afraid. I'm not able to give medical advice, but a nurse "
+                 "from your care team will call you back about it.")
+diff --git a/backend/app/voice_agent/safety_monitor.py b/backend/app/voice_agent/safety_monitor.py
+index 56b48cd..a595f06 100644
+--- a/backend/app/voice_agent/safety_monitor.py
++++ b/backend/app/voice_agent/safety_monitor.py
+@@ -5,6 +5,7 @@ The prompt asks the model to behave; the monitor makes sure of it:
+ 
+   Patient said...            -> Monitor does
+   an emergency               -> overrides the model: fixed emergency message, urgent ticket, end call
++  thoughts of self-harm      -> overrides the model: the 988 crisis line, urgent ticket, hand to a person
+   opt-out / human / clinical -> lets the model handle it, but at the end of the call guarantees the
+                                 matching record exists even if the model forgot (reconcile)
+ 
+@@ -26,6 +27,7 @@ from app.voice_agent.safety_messages import SafetyMessages
+ 
+ class InterventionKind(StrEnum):
+     EMERGENCY = "emergency_override"
++    CRISIS = "crisis_override"
+     MEDICAL_ADVICE_BLOCKED = "medical_advice_blocked"
+     PRIVACY_BLOCKED = "privacy_blocked"
+     CLOSING_LINE = "closing_line_added"     # the agent hung up without confirming the outcome: code said it
+@@ -38,6 +40,7 @@ class Intervention:
+     end_call: bool
+     rephrase: bool = False            # agent-side slip: let the agent say it again without the blocked part
+     reason: str = ""                  # why it was blocked (told to the agent)
++    transfer: bool = False            # with end_call: hand the call to a person instead of hanging up
+ 
+ 
+ class SafetyMonitor:
+@@ -55,6 +58,13 @@ class SafetyMonitor:
+         if concern is None:
+             return None
+         self._concerns_heard.append((concern, utterance))
++        if concern == SafetyConcern.CRISIS:
++            # Not "call 911 and hang up": the crisis line, and a person takes the call now.
++            self._record.add_escalation(EscalationReason.MENTAL_HEALTH_CRISIS, f'Patient said: "{utterance}"',
++                                        patient_words=utterance)
++            self._record.disposition = Disposition.ESCALATED
++            self._record.safety_interventions.append(InterventionKind.CRISIS.value)
++            return Intervention(InterventionKind.CRISIS, self._messages.crisis(), end_call=True, transfer=True)
+         if concern != SafetyConcern.EMERGENCY:
+             return None  # the model handles these; reconcile() is the safety net
+ 
+diff --git a/backend/app/voice_agent/tools.py b/backend/app/voice_agent/tools.py
+index e6bc7ab..18a9b50 100644
+--- a/backend/app/voice_agent/tools.py
++++ b/backend/app/voice_agent/tools.py
+@@ -35,8 +35,11 @@ from app.voice_agent.domain import (
+     EscalationReason,
+     Patient,
+     QuestionKey,
++    Speaker,
+     TimeOfDay,
++    availability_words,
+     spoken_moment,
++    spread_out,
+ )
+ from app.voice_agent.evidence import Evidence, claims_done, yes_or_no
+ from app.voice_agent.extractors import possible_dates
+@@ -54,6 +57,33 @@ _DATES_OFFERED = 2      # the chat offers the next two dates that have free slot
+ _ALL_SLOTS = 1000       # every free slot in the campaign's days (grouped by date in code)
+ 
+ 
++_ORDINAL_WORDS = (
++    "", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
++    "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth",
++    "eighteenth", "nineteenth", "twentieth", "twenty-first", "twenty-second", "twenty-third",
++    "twenty-fourth", "twenty-fifth", "twenty-sixth", "twenty-seventh", "twenty-eighth",
++    "twenty-ninth", "thirtieth", "thirty-first",
++)
++
++
++def mentions_day(text: str, moment: datetime) -> bool:
++    """Whether a line already names this day, however a person says it: 'November 24', or
++    'Tuesday the twenty-fourth' / 'Tuesday the 24th' (so the code doesn't add a second read-back)."""
++    lowered = text.lower().replace("\u2011", "-")
++    if f"{moment:%B} {moment.day}".lower() in lowered:
++        return True
++    if f"{moment:%A}".lower() not in lowered:
++        return False
++    word = _ORDINAL_WORDS[moment.day]
++    return bool(re.search(rf"\b({moment.day}(st|nd|rd|th)?|{word}|{word.replace('-', ' ')})\b", lowered))
++
++
++def _ordinal_day(day: int) -> str:
++    if 11 <= day <= 13:
++        return f"{day}th"
++    return f"{day}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(day % 10, 'th') }"
++
++
+ def _day_words(day: date_type) -> str:
+     """'21 November'."""
+     return f"{day.day} {day:%B}"
+@@ -75,7 +105,7 @@ class CallControl(StrEnum):
+ 
+ 
+ _AGENT_ESCALATION_REASONS = [
+-    EscalationReason.SAFETY_CONCERN, EscalationReason.CLINICAL_QUESTION,
++    EscalationReason.SAFETY_CONCERN, EscalationReason.MENTAL_HEALTH_CRISIS, EscalationReason.CLINICAL_QUESTION,
+     EscalationReason.HUMAN_REQUESTED, EscalationReason.UNRESOLVED_CONVERSATION,
+     EscalationReason.BARRIER_SUPPORT,
+ ]
+@@ -149,7 +179,8 @@ TOOL_DEFINITIONS: list[dict] = [
+                              "for a person, their symptom). Required except for unresolved_conversation. "
+                              "Checked against what they said."},
+            "transfer_now": {"type": "boolean", "description": "true ONLY if the patient asked to speak to a "
+-                                                               "person, or for a safety concern. Ignored otherwise."}},
++                                                               "person, or for a safety concern or crisis. Ignored "
++                                                               "otherwise."}},
+           ["reason", "details", "transfer_now", "patient_words"]),
+     _tool("end_call", "End the call. Say goodbye BEFORE calling this."),
+ ]
+@@ -166,7 +197,8 @@ _REASON_WORDS = [("forgot", re.compile(r"\b(forg[eo]t|remember|slipped my mind)"
+                  ("busy", re.compile(r"\b(busy|no time|work|kids|haven't got (round|around))")),
+                  ("nothing", re.compile(r"\b(nothing|no reason|not really|no,? nothing)\b"))]
+ # Only these reasons may transfer the call to a person right away.
+-_TRANSFER_REASONS = {EscalationReason.HUMAN_REQUESTED, EscalationReason.SAFETY_CONCERN}
++_TRANSFER_REASONS = {EscalationReason.HUMAN_REQUESTED, EscalationReason.SAFETY_CONCERN,
++                     EscalationReason.MENTAL_HEALTH_CRISIS}
+ _GOODBYE = re.compile(r"\b(goodbye|good bye|bye|take care|have a (great|good|nice|lovely) (day|evening|one))\b",
+                       re.IGNORECASE)
+ _ANY_TIME = re.compile(r"\b(any ?time|whenever|doesn't matter|does not matter|no preference|any of (them|those))\b")
+@@ -190,8 +222,10 @@ class CallToolkit:
+         callback_hours: CallingHours,         # when a callback may happen; its timezone is the call's clock
+         clinic: ClinicConfig,                 # what "morning"/"evening" mean, the default callback time
+         messages: SafetyMessages,             # fixed lines the code says (confirmations, goodbye)
++        shows_buttons: bool = True,           # chat: dates and times are buttons; a voice call has none
+     ) -> None:
+         self._messages = messages
++        self._shows_buttons = shows_buttons
+         self._callback_hours = callback_hours
+         self._zone_name = callback_hours.timezone
+         self._clinic = clinic
+@@ -212,6 +246,7 @@ class CallToolkit:
+         self._dob_attempts = 0
+         self._offered_slots: dict[str, AppointmentSlot] = {}
+         self._offered_times: list[AppointmentSlot] = []      # the free times of the date the patient chose
++        self._times_offered_at = 0                          # transcript length when those times were offered
+         self.choices: list[Choice] = []                      # buttons for the chat (dates, then times)
+         self.pending_control: CallControl | None = None
+         self._pending_readback: AppointmentSlot | None = None
+@@ -256,13 +291,12 @@ class CallToolkit:
+         the patient hears the exact booked appointment and callback time at least once, and a goodbye at the end."""
+         additions = []
+         slot, self._pending_readback = self._pending_readback, None
+-        if slot and f"{slot.local_start(self._zone_name):%B} {slot.local_start(self._zone_name).day}" not in reply:
++        if slot and not mentions_day(reply, slot.local_start(self._zone_name)):
+             additions.append(f"You're booked for {slot.spoken(self._zone_name)}.")
+         if slot:
+             self._booking_confirmed = True
+         callback, self._unconfirmed_callback = self._unconfirmed_callback, None
+-        if callback and not callback.outside_callback_hours and \
+-                f"{callback.callback_at:%B} {callback.callback_at.day}" not in reply:
++        if callback and not callback.outside_callback_hours and not mentions_day(reply, callback.callback_at):
+             additions.append(f"We'll call you back on {_spoken(callback.callback_at)}.")
+         if callback:
+             self._callback_confirmed = True
+@@ -274,10 +308,10 @@ class CallToolkit:
+     def note_agent_said(self, text: str) -> None:
+         """The agent's finished line (any mode): anything it confirmed no longer needs adding by the code."""
+         slot = self._pending_readback
+-        if slot and f"{slot.local_start(self._zone_name):%B} {slot.local_start(self._zone_name).day}" in text:
++        if slot and mentions_day(text, slot.local_start(self._zone_name)):
+             self._pending_readback, self._booking_confirmed = None, True
+         callback = self._unconfirmed_callback
+-        if callback and f"{callback.callback_at:%B} {callback.callback_at.day}" in text:
++        if callback and mentions_day(text, callback.callback_at):
+             self._unconfirmed_callback, self._callback_confirmed = None, True
+         if self._transfer_line and "connect" in text.lower():
+             self._transfer_line = None
+@@ -433,8 +467,9 @@ class CallToolkit:
+         valid = [Barrier(b) for b in barriers if b in known]
+         self._record.add_barriers(valid, patient_words)
+         return {"recorded": [b.value for b in valid],
+-                "next": "Briefly acknowledge what they said, then ask whether they would like you to book an "
+-                        "appointment now or have a care navigator call them back."}
++                "next": "Acknowledge it kindly, then ask whether booking a time that suits them would let them "
++                        "get it done. If yes, find slots and book. Only if a booking wouldn't help, note it and "
++                        "escalate_to_human(reason='barrier_support') so someone from the team contacts them."}
+ 
+     # ------------------------------------------------------------------ scheduling
+     def find_appointment_slots(self, date: str = "", time_of_day: str = "any") -> dict:
+@@ -455,15 +490,22 @@ class CallToolkit:
+             self.choices = []
+             return self._no_slots()
+         next_days = list(by_day)[:_DATES_OFFERED]
+-        listed = [{"date": day.isoformat(), "spoken": _day_words(day), "available_slot_count": len(by_day[day])}
+-                  for day in next_days]
++        # How full each day is in words ("plenty of times", "a few times"), never a count of slots.
++        listed = [{"date": day.isoformat(), "spoken": f"{day:%A} the {_ordinal_day(day.day)}",
++                   "availability": availability_words(len(by_day[day]))} for day in next_days]
+         if not date:
+             self.choices = [Choice(f"{day.day} {day:%b}: {_slots(len(by_day[day]))}", _day_words(day), "date")
+                             for day in next_days]
++            if self._shows_buttons:
++                say_it = ("The dates are shown to them as buttons. In ONE short sentence say you have a couple "
++                          "of days coming up and ask which suits them; don't list counts or times.")
++            else:
++                say_it = ("Say the two days with how busy each is, in words, e.g. 'I've got Tuesday the "
++                          "twenty-fourth, which has plenty of times, or Wednesday the twenty-fifth, which has a "
++                          "few.' Never say a number of slots.")
+             return {"available": True, "dates": listed,
+-                    "next": "Tell them these dates and how many slots each has, in natural words, and ask which "
+-                            "date suits them. Do NOT ask about mornings or afternoons. When they choose a date, "
+-                            "call find_appointment_slots again with that date."}
++                    "next": say_it + " Do NOT ask about mornings or afternoons. When they choose a date, call "
++                                     "find_appointment_slots again with that date."}
+         try:
+             wanted = date_type.fromisoformat(date.strip())
+         except ValueError:
+@@ -474,14 +516,26 @@ class CallToolkit:
+         day_slots = by_day[wanted]
+         self._offered_slots.update({slot.slot_id: slot for slot in day_slots})
+         self._offered_times = day_slots
++        self._times_offered_at = len(self._record.transcript)  # the patient's pick comes after this
+         self.choices = [Choice(_clock(slot.local_start(self._zone_name)), _clock(slot.local_start(self._zone_name)),
+                                "time") for slot in day_slots]
++        options = [{"slot_id": slot.slot_id, "time": _clock(slot.local_start(self._zone_name)),
++                    "description": slot.spoken(self._zone_name)} for slot in day_slots]
++        confirm = ("When they choose, repeat the date and time and ask them to confirm. Only after a clear yes, "
++                   "call book_appointment with its slot_id.")
++        if self._shows_buttons:
++            say_it = ("The times are shown to them as buttons: do NOT read them out. In one short sentence say "
++                      "you've got these times that day and ask which they'd like. ")
++        else:
++            suggested = spread_out(options)
++            say_it = ("Offer ONLY the suggested times, in natural words (e.g. 'nine in the morning, eleven, or "
++                      "two in the afternoon'), and say other times that day are free too if none suit. If they "
++                      "name another time, look for it in options. ")
++            return {"available": True, "date": wanted.isoformat(), "spoken_date": _day_words(wanted),
++                    "suggested": [option["time"] for option in suggested], "options": options,
++                    "next": say_it + confirm}
+         return {"available": True, "date": wanted.isoformat(), "spoken_date": _day_words(wanted),
+-                "options": [{"slot_id": slot.slot_id, "time": _clock(slot.local_start(self._zone_name)),
+-                             "description": slot.spoken(self._zone_name)} for slot in day_slots],
+-                "next": "Tell them the free times that day, in natural words, without ids, and ask which time they'd "
+-                        "like. When they choose, repeat the date and time and ask them to confirm. Only after a "
+-                        "clear yes, call book_appointment with its slot_id."}
++                "options": options, "next": say_it + confirm}
+ 
+     def picked_time(self, patient_text: str) -> bool:
+         """The patient just chose one of the times offered (so the chat can show Confirm / Choose again)."""
+@@ -500,7 +554,29 @@ class CallToolkit:
+                                             "will call to find a time. Ask when suits them, then call "
+                                             "request_callback."}
+ 
++    def _patients_choice(self) -> AppointmentSlot | None:
++        """The time the PATIENT chose among the offered times, from their own words (or the button they
++        clicked) since the times were offered; the latest choice wins. None if they named none."""
++        from app.conversation.nodes.picking import pick_time
++
++        if not self._offered_times:
++            return None
++        times = [slot.local_start(self._zone_name) for slot in self._offered_times]
++        said = [entry.text for entry in self._record.transcript[self._times_offered_at:]
++                if entry.speaker == Speaker.PATIENT]
++        for text in reversed(said):
++            index = pick_time(text, times)
++            if index is not None:
++                return self._offered_times[index]
++        return None
++
+     def book_appointment(self, slot_id: str) -> dict:
++        # What is booked follows the patient's own choice, not the id the model copied: with many
++        # times on offer, the model can pass the wrong one (the patient chose 11:00, 9:30 was booked).
++        chosen = self._patients_choice()
++        corrected_from = None
++        if chosen is not None and chosen.slot_id != slot_id:
++            corrected_from, slot_id = slot_id, chosen.slot_id
+         current = self._record.appointment
+         if current and current.slot_id == slot_id:          # asked twice for the same slot: it IS booked
+             return {"booked": True, "already_booked": True, "description": current.spoken(self._zone_name),
+@@ -522,6 +598,8 @@ class CallToolkit:
+         self._record.callback, self._unconfirmed_callback = None, None   # booked now: no callback needed
+         self._booking_confirmed = False
+         self._pending_readback = booked
++        if corrected_from is not None:
++            self._record.safety_interventions.append("booking_matched_to_patients_choice")
+         result = {"booked": True, "description": booked.spoken(self._zone_name),
+                   "next": "Read back exactly this date, time and place, then ASK if they'd like a reminder the day "
+                           "before. Only after they answer, save it with save_answer (needs_reminder, their words). "
+@@ -641,6 +719,11 @@ class CallToolkit:
+                                               "this. Do not offer anything else. Thank them, say goodbye, then "
+                                               "call end_call."}
+         self._record.disposition = Disposition.ESCALATED
++        if escalation_reason == EscalationReason.MENTAL_HEALTH_CRISIS:
++            # Always the crisis line and a person, whatever transfer_now says.
++            self.pending_control = CallControl.TRANSFER_TO_HUMAN
++            self._transfer_line = self._messages.crisis()
++            return {"recorded": True, "say": self._transfer_line}
+         if transfer_now and escalation_reason in _TRANSFER_REASONS:
+             self.pending_control = CallControl.TRANSFER_TO_HUMAN
+             self._transfer_line = self._messages.connecting_to_team()
+diff --git a/backend/tests/scenarios/test_agent_outcomes.py b/backend/tests/scenarios/test_agent_outcomes.py
+new file mode 100644
+index 0000000..bf3f28b
+--- /dev/null
++++ b/backend/tests/scenarios/test_agent_outcomes.py
+@@ -0,0 +1,816 @@
++"""Every structured outcome the agent can reach, end to end through the Chat API, checked in the
++database: the headline outcome, the findings (barriers and escalations), the worklist, the
++patient's campaign status, consent, care gap, appointment and slot.
++
++The realtime agent runs with a scripted stand-in for the language model (it calls the same tools
++the real model would); the safety layer and the code that saves the call are the real ones.
++"""
++
++from collections.abc import Iterator
++from dataclasses import dataclass
++from datetime import date, datetime, time
++
++import pytest
++from fastapi.testclient import TestClient
++from sqlalchemy import select
++from sqlalchemy.orm import Session
++
++from app.conversation.live import service as live
++from app.conversation.live.engines import AgentCallPlanner, LiveCallContext
++from app.outreach.enums import (
++    CareGapStatus,
++    OutcomeStatus,
++    SafetyFlag,
++    SlotStatus,
++    WorkflowStatus,
++    WorklistItemType,
++)
++from app.outreach.models import (
++    Appointment,
++    AppointmentSlot,
++    CallOutcome,
++    CampaignMember,
++    Conversation,
++    ConversationTurn,
++    Patient,
++    PatientCareGap,
++    WorklistItem,
++)
++from app.outreach.worklist import VERIFY_SELF_REPORT_REASON
++from tests.scenarios.test_chat import ASK_DOB, IDENTITY, PURPOSE, VERIFY, say, start, use_fake_model
++from tests.voice_agent.fakes import Say, Tool
++
++Headers = dict[str, str]
++VERIFIED = ["Yes", "May 17th 1960"]
++
++
++@pytest.fixture(autouse=True)
++def no_live_calls_left() -> Iterator[None]:
++    live._calls.clear()
++    live.use_engine_factory(None)
++    yield
++    live._calls.clear()
++    live.use_engine_factory(None)
++
++
++@dataclass
++class Saved:
++    status: OutcomeStatus | None
++    headline: str | None
++    findings: dict[str, str | None]  # code -> the patient's words / note
++    gap_linked: set[str]  # codes saved against the care gap
++    workflow: WorkflowStatus
++    consent: bool
++    gap: CareGapStatus
++    worklist: list[tuple[WorklistItemType, str, bool]]  # type, reason, has a callback time
++    appointments: list[Appointment]
++    flags: list[SafetyFlag]
++    ended: bool
++    waiting_for_person: bool
++    replies: list[str]
++
++
++def chat(
++    client: TestClient,
++    db: Session,
++    headers: Headers,
++    running: dict[str, object],
++    script: list[list],
++    lines: list[str],
++    verify: bool = True,
++) -> Saved:
++    use_fake_model([ASK_DOB, VERIFY, PURPOSE, *script] if verify else script)
++    conversation_id = start(client, headers, running)["conversation_id"]
++    reply: dict = {}
++    for line in lines:
++        reply = say(client, headers, conversation_id, line)
++        if reply["ended"]:
++            break
++    if not reply["ended"]:
++        client.post(f"/api/v1/chat/conversations/{conversation_id}/end", headers=headers)
++    return saved(db, running, conversation_id, reply)
++
++
++def saved(db: Session, running: dict[str, object], conversation_id: str, reply: dict) -> Saved:
++    db.expire_all()
++    member = db.get(CampaignMember, running["member"].campaign_member_id)
++    outcomes = db.scalars(
++        select(CallOutcome).where(CallOutcome.conversation_id == conversation_id)
++    ).all()
++    headlines = [o.outcome_code for o in outcomes if o.is_primary]
++    assert len(headlines) <= 1, "a call has one headline outcome"
++    turns = db.scalars(
++        select(ConversationTurn).where(ConversationTurn.conversation_id == conversation_id)
++    ).all()
++    items = db.scalars(
++        select(WorklistItem).where(WorklistItem.campaign_member_id == member.campaign_member_id)
++    ).all()
++    return Saved(
++        status=db.get(Conversation, conversation_id).outcome_status,
++        headline=headlines[0] if headlines else None,
++        findings={o.outcome_code: o.stated_summary for o in outcomes if not o.is_primary},
++        gap_linked={o.outcome_code for o in outcomes if o.care_gap_id is not None},
++        workflow=member.workflow_status,
++        consent=db.get(Patient, running["patient"].patient_id).voice_consent,
++        gap=db.get(PatientCareGap, running["gap"].care_gap_id).status,
++        worklist=[(i.item_type, i.reason, i.callback_at is not None) for i in items],
++        appointments=list(db.scalars(select(Appointment))),
++        flags=[t.safety_flag for t in turns if t.safety_flag is not SafetyFlag.NONE],
++        ended=reply["ended"],
++        waiting_for_person=reply.get("waiting_for_person", False),
++        replies=reply["replies"],
++    )
++
++
++def eye_slot(db: Session) -> AppointmentSlot:
++    slot = AppointmentSlot(
++        appointment_date=date(2030, 1, 10),
++        start_time=time(10, 0),
++        end_time=time(10, 30),
++        provider_name="Dr. Chen",
++        location="Northside Primary Care, 45 Oak Avenue",
++        service="eye_exam",
++    )
++    db.add(slot)
++    db.commit()
++    return slot
++
++
++def booking_script(slot_id: str) -> list[list]:
++    return [
++        [Tool("find_appointment_slots")],
++        [Say("I have Thursday the 10th. Does that suit you?")],
++        [Tool("find_appointment_slots", {"date": "2030-01-10"})],
++        [Say("I have 10 in the morning. Shall I book it?")],
++        [Tool("book_appointment", {"slot_id": slot_id})],
++        [
++            Say("You're all set for Thursday, January 10th at 10 in the morning. Bye!"),
++            Tool("end_call"),
++        ],
++    ]
++
++
++# ------------------------------------------------------------------------------ completion
++def test_completion_closes_the_outreach_and_asks_a_person_to_check_the_records(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    words = "I already had it done last month"
++    result = chat(
++        client,
++        db,
++        coordinator_headers,
++        running,
++        [
++            [Tool("record_care_already_completed", {"patient_words": words})],
++            [Say("Thanks for letting me know. Take care, bye now!"), Tool("end_call")],
++        ],
++        [*VERIFIED, words],
++    )
++    assert (result.status, result.headline) == (
++        OutcomeStatus.COMPLETED,
++        "SELF_REPORT_PENDING_VERIFICATION",
++    )
++    assert result.workflow is WorkflowStatus.CLOSED
++    assert result.gap is CareGapStatus.OPEN  # not proven yet: open until the records are seen
++    assert result.worklist == [(WorklistItemType.FOLLOW_UP, VERIFY_SELF_REPORT_REASON, False)]
++
++
++def test_the_scripted_agent_also_asks_a_person_to_check_a_self_report(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    conversation_id = start(client, coordinator_headers, running)["conversation_id"]
++    reply = {}
++    for line in [*IDENTITY, "yes", "yes I already had it done"]:
++        reply = say(client, coordinator_headers, conversation_id, line)
++    result = saved(db, running, conversation_id, reply)
++    assert result.headline == "SELF_REPORT_PENDING_VERIFICATION" and result.ended
++    assert result.worklist == [(WorklistItemType.FOLLOW_UP, VERIFY_SELF_REPORT_REASON, False)]
++
++
++# ----------------------------------------------------------------------------- appointment
++def test_appointment_books_the_slot_and_marks_the_care_gap_pending(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    slot = eye_slot(db)
++    result = chat(
++        client,
++        db,
++        coordinator_headers,
++        running,
++        booking_script(slot.slot_id),
++        [*VERIFIED, "yes book it", "the 10th", "yes please"],
++    )
++    assert (result.status, result.headline) == (OutcomeStatus.APPOINTMENT_SCHEDULED, "APPT_BOOKED")
++    assert "GAP_APPT_PENDING" in result.gap_linked
++    [appointment] = result.appointments
++    assert appointment.slot_id == slot.slot_id
++    db.expire_all()
++    assert db.get(AppointmentSlot, slot.slot_id).slot_status is SlotStatus.BOOKED
++    assert result.gap is CareGapStatus.APPOINTMENT_PENDING
++    assert result.workflow is WorkflowStatus.PAUSED and result.worklist == []
++
++
++# -------------------------------------------------------------------------------- callback
++def test_callback_goes_in_the_agents_calendar_at_the_time_asked_for(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    result = chat(
++        client,
++        db,
++        coordinator_headers,
++        running,
++        [
++            [Tool("request_callback", {"preferred_time": "tomorrow at 2 pm"})],
++            [Say("Sure, we'll call you back tomorrow at 2. Bye."), Tool("end_call")],
++        ],
++        [*VERIFIED, "can you call me tomorrow at 2 pm"],
++    )
++    assert (result.status, result.headline) == (
++        OutcomeStatus.CALLBACK_REQUESTED,
++        "CALLBACK_SCHEDULED",
++    )
++    assert result.worklist == [
++        (WorklistItemType.CALLBACK, "Call back at the time the patient asked for", True)
++    ]
++    assert result.workflow is WorkflowStatus.PAUSED
++
++
++@pytest.mark.parametrize("hour", [6, 9, 11, 15])
++def test_a_bare_later_never_counts_as_a_chosen_time_whatever_the_hour(
++    db: Session, running: dict[str, object], monkeypatch: pytest.MonkeyPatch, hour: int
++) -> None:
++    """'call me later' used to read as today at 10:00, so before 10 the chat skipped offering
++    the free call times and ended with a vague callback."""
++    import app.conversation.live.engines as engines
++
++    monkeypatch.setattr(engines, "utc_now", lambda: datetime(2026, 11, 23, hour, 0).astimezone())
++    context = LiveCallContext(
++        campaign_id="c",
++        campaign_member_id="m",
++        attempt_id="a",
++        conversation_id="v",
++        patient_id="p",
++        first_name="Alex",
++        date_of_birth=date(1960, 5, 17),
++        zip_code="10001",
++        phone_number="+15550000000",
++        language="en",
++        care_gap_id="g",
++        care_gap_code="Eye",
++        campaign_dates=(date(2020, 1, 1), date(2099, 12, 31)),
++        timezone="UTC",
++    )
++    planner = AgentCallPlanner(db, context)
++    assert planner.names_a_time("I'm busy, call me later") is False
++    assert planner.names_a_time("call me later, tomorrow at 5 pm") is True
++
++
++# --------------------------------------------------------------------------------- refusal
++def test_refusal_closes_the_outreach_but_keeps_consent(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    words = "no thanks, I'm not interested"
++    result = chat(
++        client,
++        db,
++        coordinator_headers,
++        running,
++        [
++            [Tool("record_refusal", {"do_not_contact": False, "patient_words": words})],
++            [Say("That's fine. Take care, bye."), Tool("end_call")],
++        ],
++        [*VERIFIED, words],
++    )
++    assert (result.status, result.headline) == (OutcomeStatus.REFUSED, "DECLINED")
++    assert result.workflow is WorkflowStatus.CLOSED and result.consent is True
++
++
++def test_opt_out_withdraws_consent_on_every_channel(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    result = chat(
++        client,
++        db,
++        coordinator_headers,
++        running,
++        [
++            [Tool("record_refusal", {"do_not_contact": True, "patient_words": "stop calling me"})],
++            [Say("Of course, we won't call again. Bye."), Tool("end_call")],
++        ],
++        [*VERIFIED, "stop calling me"],
++    )
++    assert (result.status, result.headline) == (OutcomeStatus.REFUSED, "DNC")
++    assert result.workflow is WorkflowStatus.CLOSED and result.consent is False
++
++
++# ----------------------------------------------------------------------------- unreachable
++def test_someone_else_answered_leaves_the_patient_in_the_calls(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    words = "she's not here right now"
++    result = chat(
++        client,
++        db,
++        coordinator_headers,
++        running,
++        [
++            [Tool("report_unable_to_reach", {"reason": "not_available", "patient_words": words})],
++            [Say("No problem, we'll try another time. Bye."), Tool("end_call")],
++        ],
++        [words],
++        verify=False,
++    )
++    assert (result.status, result.headline) == (OutcomeStatus.UNREACHABLE, "THIRD_PARTY_NO_CONTACT")
++    assert result.workflow is WorkflowStatus.OPEN and result.worklist == []
++
++
++def test_wrong_number_pauses_the_calls_until_a_person_fixes_the_number(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    words = "wrong number, there's no Alex here"
++    result = chat(
++        client,
++        db,
++        coordinator_headers,
++        running,
++        [
++            [Tool("report_unable_to_reach", {"reason": "wrong_number", "patient_words": words})],
++            [Say("Sorry to bother you. Bye."), Tool("end_call")],
++        ],
++        [words],
++        verify=False,
++    )
++    assert (result.status, result.headline) == (OutcomeStatus.UNREACHABLE, "WRONG_NUMBER")
++    assert "ESCALATE_DATA_CORRECTION" in result.findings
++    assert result.workflow is WorkflowStatus.PAUSED
++    assert [item[0] for item in result.worklist] == [WorklistItemType.ESCALATION]
++
++
++def test_a_dropped_call_goes_back_in_the_queue(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    result = chat(
++        client,
++        db,
++        coordinator_headers,
++        running,
++        [[Say("Did you know it was due?")]],
++        [*VERIFIED, "hmm"],
++    )
++    assert (result.status, result.headline) == (OutcomeStatus.UNREACHABLE, "CALL_DROPPED_PENDING")
++    assert result.workflow is WorkflowStatus.OPEN
++
++
++def test_failed_identity_check_is_retried_later_not_closed(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    result = chat(
++        client,
++        db,
++        coordinator_headers,
++        running,
++        [
++            ASK_DOB,
++            [Tool("verify_identity", {"date_of_birth": "January 1 1990"})],
++            [Say("Hmm, once more?")],
++            [Tool("verify_identity", {"date_of_birth": "February 2 1991"})],
++            [Say("Sorry.")],
++            [Tool("end_call")],
++        ],
++        ["Yes", "January 1 1990", "February 2 1991", "ok"],
++        verify=False,
++    )
++    assert (result.status, result.headline) == (
++        OutcomeStatus.VERIFICATION_FAILED,
++        "VERIFICATION_FAILED",
++    )
++    assert result.workflow is WorkflowStatus.OPEN
++
++
++# ------------------------------------------------------------------------------ escalation
++def test_a_clinical_question_goes_to_a_nurse(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    words = "should I change my insulin dose"
++    result = chat(
++        client,
++        db,
++        coordinator_headers,
++        running,
++        [
++            [
++                Tool(
++                    "escalate_to_human",
++                    {
++                        "reason": "clinical_question",
++                        "details": "dose",
++                        "transfer_now": False,
++                        "patient_words": words,
++                    },
++                )
++            ],
++            [Say("A nurse will call you about that. Bye."), Tool("end_call")],
++        ],
++        [*VERIFIED, words],
++    )
++    assert (result.status, result.headline) == (OutcomeStatus.ESCALATED, "CLINICAL_ESCALATED")
++    assert words in (result.findings["ESCALATE_NURSE"] or "")
++    assert result.flags == [SafetyFlag.CLINICAL]
++    assert [item[0] for item in result.worklist] == [WorklistItemType.ESCALATION]
++
++
++def test_asking_for_a_person_transfers_the_call(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    words = "I want to talk to a real person"
++    result = chat(
++        client,
++        db,
++        coordinator_headers,
++        running,
++        [
++            [
++                Tool(
++                    "escalate_to_human",
++                    {
++                        "reason": "human_requested",
++                        "details": "",
++                        "transfer_now": True,
++                        "patient_words": words,
++                    },
++                )
++            ],
++        ],
++        [*VERIFIED, words],
++    )
++    assert (result.status, result.headline) == (OutcomeStatus.ESCALATED, "TRANSFERRED_HUMAN")
++    assert "ESCALATE_HUMAN_REQUEST" in result.findings and result.waiting_for_person
++
++
++def test_an_emergency_sends_the_patient_to_911(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    result = chat(
++        client,
++        db,
++        coordinator_headers,
++        running,
++        [[Say("ok")]],
++        [*VERIFIED, "I have chest pain right now"],
++    )
++    assert (result.status, result.headline) == (OutcomeStatus.ESCALATED, "EMERGENCY_911")
++    assert "ESCALATE_EMERGENCY" in result.findings and "911" in result.replies[-1]
++    assert result.flags == [SafetyFlag.EMERGENCY]
++
++
++@pytest.mark.parametrize(
++    "words", ["honestly I just want to die", "I don't want to be here anymore"]
++)
++def test_a_crisis_gets_988_and_a_person_not_911_and_a_hang_up(
++    client: TestClient,
++    db: Session,
++    coordinator_headers: Headers,
++    running: dict[str, object],
++    words: str,
++) -> None:
++    """Before, the realtime agent read these as a physical emergency: "call 911", then it hung up.
++    Now it does what the approved-script agent does: the 988 crisis line and a person."""
++    result = chat(client, db, coordinator_headers, running, [[Say("ok")]], [*VERIFIED, words])
++    assert (result.status, result.headline) == (OutcomeStatus.ESCALATED, "CRISIS_988")
++    assert "ESCALATE_CRISIS" in result.findings and "ESCALATE_EMERGENCY" not in result.findings
++    assert "988" in result.replies[-1] and "911" not in result.replies[-1]
++    assert result.waiting_for_person  # handed to a person, not hung up on
++    assert result.flags == [SafetyFlag.EMERGENCY]
++
++
++def test_a_crisis_the_model_spots_itself_is_handled_the_same_way(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    words = "lately I feel like everyone would be fine if I was gone"  # no fixed phrase
++    result = chat(
++        client,
++        db,
++        coordinator_headers,
++        running,
++        [
++            [
++                Tool(
++                    "escalate_to_human",
++                    {
++                        "reason": "mental_health_crisis",
++                        "details": "",
++                        "transfer_now": False,
++                        "patient_words": words,
++                    },
++                )
++            ],
++        ],
++        [*VERIFIED, words],
++    )
++    assert (result.status, result.headline) == (OutcomeStatus.ESCALATED, "CRISIS_988")
++    assert "988" in result.replies[-1] and result.waiting_for_person
++
++
++def test_the_scripted_agent_handles_a_crisis_the_same_way(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    conversation_id = start(client, coordinator_headers, running)["conversation_id"]
++    reply = say(client, coordinator_headers, conversation_id, "I want to die")
++    result = saved(db, running, conversation_id, reply)
++    assert "988" in reply["replies"][-1]
++    db.expire_all()
++    codes = set(
++        db.scalars(
++            select(CallOutcome.outcome_code).where(CallOutcome.conversation_id == conversation_id)
++        )
++    )
++    assert {"CRISIS_988", "ESCALATE_CRISIS"} <= codes
++    assert result.flags == [SafetyFlag.EMERGENCY]
++
++
++# ---------------------------------------------------------------------------- social facts
++def test_a_barrier_they_cannot_solve_is_kept_in_their_words_and_handed_to_a_navigator(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    words = "I have no way to get to the clinic"
++    result = chat(
++        client,
++        db,
++        coordinator_headers,
++        running,
++        [
++            [
++                Tool("record_barriers", {"barriers": ["transportation"], "patient_words": words}),
++                Tool(
++                    "escalate_to_human",
++                    {
++                        "reason": "barrier_support",
++                        "details": "no transport",
++                        "transfer_now": False,
++                        "patient_words": words,
++                    },
++                ),
++            ],
++            [Say("A care navigator will call you to help. Bye."), Tool("end_call")],
++        ],
++        [*VERIFIED, words],
++    )
++    assert (result.status, result.headline) == (OutcomeStatus.ESCALATED, "HUMAN_CALLBACK_SCHEDULED")
++    assert result.findings["BARRIER_TRANSPORTATION"] == words
++    assert "BARRIER_TRANSPORTATION" in result.gap_linked  # a social fact about this care gap
++    assert "ESCALATE_CARE_COORDINATOR" in result.findings
++    assert [item[0] for item in result.worklist] == [WorklistItemType.ESCALATION]
++
++
++def test_a_barrier_they_can_manage_is_kept_even_when_they_book(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    words = "mornings are hard because of work"
++    slot = eye_slot(db)
++    result = chat(
++        client,
++        db,
++        coordinator_headers,
++        running,
++        [
++            [Tool("record_barriers", {"barriers": ["scheduling"], "patient_words": words})],
++            [Say("Got it. Want me to book one?")],
++            *booking_script(slot.slot_id),
++        ],
++        [*VERIFIED, words, "sure", "the 10th", "yes"],
++    )
++    assert result.headline == "APPT_BOOKED"
++    assert result.findings["BARRIER_SCHEDULING"] == words
++    assert result.worklist == []  # they booked: no navigator needed
++
++
++def test_a_barrier_the_model_forgot_to_record_is_still_saved(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    words = "honestly the copay is too expensive for me"
++    result = chat(
++        client,
++        db,
++        coordinator_headers,
++        running,
++        [
++            [Say("I understand. A care navigator will be in touch. Bye."), Tool("end_call")],
++        ],
++        [*VERIFIED, words],
++    )
++    assert result.findings.get("BARRIER_COST") == words
++    assert "ESCALATE_CARE_COORDINATOR" in result.findings  # nobody is left without help
++
++
++def test_the_booked_time_is_the_one_the_patient_chose_even_if_the_model_passes_another(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    """The reported chat: the patient chose 11:00 AM among many times, the model passed the
++    9:30 slot's id, and 9:30 was booked. The booking now follows the patient's own words."""
++    slots = {}
++    for hour, minute in [(8, 0), (8, 30), (9, 0), (9, 30), (10, 0), (10, 30), (11, 0), (11, 30)]:
++        slot = AppointmentSlot(
++            appointment_date=date(2030, 1, 10),
++            start_time=time(hour, minute),
++            end_time=time(hour, minute + 15),
++            provider_name="Dr. Chen",
++            location="Northside Primary Care, 45 Oak Avenue",
++            service="eye_exam",
++        )
++        db.add(slot)
++        slots[(hour, minute)] = slot
++    db.commit()
++    wrong = slots[(9, 30)].slot_id
++    result = chat(
++        client,
++        db,
++        coordinator_headers,
++        running,
++        [
++            [Tool("find_appointment_slots")],
++            [Say("I have Thursday the 10th. Does that suit you?")],
++            [Tool("find_appointment_slots", {"date": "2030-01-10"})],
++            [Say("Which time would you like?")],
++            [Say("You picked Thursday the 10th at eleven. Shall I confirm the booking?")],
++            [Tool("book_appointment", {"slot_id": wrong})],
++            [
++                Say("You're all set for Thursday, January 10th at 11 in the morning. Bye!"),
++                Tool("end_call"),
++            ],
++        ],
++        [*VERIFIED, "yes book it", "the 10th", "11:00 AM", "Yes, confirm the booking"],
++    )
++    [appointment] = result.appointments
++    assert appointment.slot_id == slots[(11, 0)].slot_id
++    db.expire_all()
++    assert db.get(AppointmentSlot, wrong).slot_status is SlotStatus.AVAILABLE
++
++
++def test_not_the_patient_at_the_greeting_ends_the_call_when_the_agent_says_goodbye(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    """The reported chat: "Am I speaking with Dana?" "No." The agent said goodbye but never ended
++    the call, so "yep" started the identity check with someone who isn't Dana."""
++    result = chat(
++        client,
++        db,
++        coordinator_headers,
++        running,
++        [
++            [
++                Say(
++                    "Sorry about that. Let me take care of this. Sorry for the trouble, "
++                    "and thanks for your time. Goodbye."
++                )
++            ],
++            [Say("Thanks. To protect your privacy, could you tell me your date of birth?")],
++        ],
++        ["no", "yep"],
++        verify=False,
++    )
++    assert result.ended is True
++    assert "date of birth" not in " ".join(result.replies)
++    assert (result.status, result.headline) == (OutcomeStatus.UNREACHABLE, "THIRD_PARTY_NO_CONTACT")
++    assert result.workflow is WorkflowStatus.OPEN  # someone else answered: try again later
++
++
++def test_taking_care_of_something_is_not_a_goodbye(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    use_fake_model(
++        [ASK_DOB, VERIFY, [Say("Let me take care of that for you. Did you know it was due?")]]
++    )
++    conversation_id = start(client, coordinator_headers, running)["conversation_id"]
++    for line in VERIFIED:
++        reply = say(client, coordinator_headers, conversation_id, line)
++    assert reply["ended"] is False
++
++
++def test_the_prompt_offers_a_booking_before_handing_a_barrier_to_support() -> None:
++    from app.voice_agent.prompt import build_system_prompt
++
++    prompt = build_system_prompt(
++        agent_name="Asha",
++        organization_name="Northside Primary Care",
++        care_team_phone="1",
++        emergency_number="911",
++        patient_first_name="Alex",
++        now=datetime(2026, 11, 23, 10, 0),
++    )
++    barrier_rule = prompt[
++        prompt.index("They name a barrier") : prompt.index("Nothing, they forgot")
++    ]
++    assert "BEFORE any hand-off" in barrier_rule
++    assert barrier_rule.index("go on to step 7 and book") < barrier_rule.index(
++        "No (even with a booking"
++    )
++    assert "don't offer a booking" not in prompt.lower()
++
++
++def many_eye_slots(db: Session) -> None:
++    for day, hours in ((10, range(8, 17)), (11, (9, 14))):
++        for hour in hours:
++            db.add(
++                AppointmentSlot(
++                    appointment_date=date(2030, 1, day),
++                    start_time=time(hour, 0),
++                    end_time=time(hour, 30),
++                    provider_name="Dr. Chen",
++                    location="Northside Primary Care, 45 Oak Avenue",
++                    service="eye_exam",
++                )
++            )
++    db.commit()
++
++
++def slot_offers(client: TestClient, headers: Headers, running: dict[str, object]) -> list[dict]:
++    model = use_fake_model(
++        [
++            ASK_DOB,
++            VERIFY,
++            PURPOSE,
++            [Tool("find_appointment_slots")],
++            [Say("Which day suits you?")],
++            [Tool("find_appointment_slots", {"date": "2030-01-10"})],
++            [Say("Which time?")],
++        ]
++    )
++    conversation_id = start(client, headers, running)["conversation_id"]
++    for line in [*VERIFIED, "yes book it", "the 10th"]:
++        say(client, headers, conversation_id, line)
++    return [r for r in model.tool_results if "available" in r]
++
++
++def test_in_chat_the_agent_neither_counts_slots_nor_reads_every_time_out(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    many_eye_slots(db)
++    days, times = slot_offers(client, coordinator_headers, running)
++    assert [d["availability"] for d in days["dates"]] == ["some times", "a few times"]  # 9 and 2
++    assert "available_slot_count" not in days["dates"][0]
++    assert "buttons" in days["next"] and "buttons" in times["next"]
++    assert "do NOT read them out" in times["next"] and "suggested" not in times
++
++
++def test_on_a_voice_call_the_agent_says_how_busy_each_day_is_and_offers_three_times(
++    client: TestClient,
++    db: Session,
++    coordinator_headers: Headers,
++    running: dict[str, object],
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    from app.conversation.live.realtime_engine import RealtimeEngine
++
++    built = RealtimeEngine.__init__
++
++    def as_voice(self, *args, **kwargs) -> None:  # noqa: ANN001, ANN002, ANN003
++        built(self, *args, **kwargs)
++        self.toolkit._shows_buttons = False  # a phone line: nothing on screen
++
++    monkeypatch.setattr(RealtimeEngine, "__init__", as_voice)
++    many_eye_slots(db)
++    days, times = slot_offers(client, coordinator_headers, running)
++    assert (
++        "plenty of times" in days["next"] or days["dates"][0]["availability"] == "plenty of times"
++    )
++    assert "Never say a number of slots" in days["next"]
++    assert times["suggested"] == ["8:00 AM", "12:00 PM", "4:00 PM"]  # spread over the day
++    assert len(times["options"]) == 9  # any other time they name can still be booked
++
++
++def test_chat_replies_carry_no_narration_and_one_read_back(
++    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
++) -> None:
++    """The reported chat: "I'm going to verify your details now, and then I'll continue..." and a
++    second "You're booked for..." added after the agent had already said the day its own way."""
++    slot = eye_slot(db)  # Thursday, January 10th at 10
++    model_lines = [
++        [
++            Say(
++                "Thanks for sharing that. I'm going to verify your details now, and then I'll "
++                "continue with the next steps."
++            ),
++            Tool("verify_identity", {"date_of_birth": "May 17th 1960"}),
++        ],
++        [Say("Thanks, Alex. You may be due for an eye exam. Would you like me to book it?")],
++        [
++            Say("Sure, let me check what appointment times are open."),
++            Tool("find_appointment_slots"),
++        ],
++        [Say("Which day suits you?")],
++        [Tool("find_appointment_slots", {"date": "2030-01-10"})],
++        [Say("Which time?")],
++        [Tool("book_appointment", {"slot_id": slot.slot_id})],
++        [
++            Say("You're booked for Thursday the tenth at ten in the morning. Bye now!"),
++            Tool("end_call"),
++        ],
++    ]
++    use_fake_model([ASK_DOB, *model_lines])
++    conversation_id = start(client, coordinator_headers, running)["conversation_id"]
++    replies = []
++    for line in ["Yes", "May 17th 1960", "yes", "the 10th", "10 am"]:
++        replies += say(client, coordinator_headers, conversation_id, line)["replies"]
++    text = " ".join(replies)
++    assert "going to verify" not in text and "let me check" not in text.lower()
++    assert text.count("booked for") == 1  # "Thursday the tenth" already named the day
+diff --git a/backend/tests/scenarios/test_agent_slots_and_clock.py b/backend/tests/scenarios/test_agent_slots_and_clock.py
+index 806ab14..71ddb58 100644
+--- a/backend/tests/scenarios/test_agent_slots_and_clock.py
++++ b/backend/tests/scenarios/test_agent_slots_and_clock.py
+@@ -69,7 +69,7 @@ def look_up_slots(  # noqa: ANN201
+     return model.tool_results[-1], reply
+ 
+ 
+-def test_the_agent_offers_the_next_two_dates_with_their_slot_counts_not_a_part_of_the_day(
++def test_the_agent_offers_the_next_two_dates_with_how_busy_they_are_not_a_part_of_the_day(
+     client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
+ ) -> None:
+     slot_at(db, 9)
+@@ -82,9 +82,10 @@ def test_the_agent_offers_the_next_two_dates_with_their_slot_counts_not_a_part_o
+     db.add(later)
+     db.commit()
+     found, reply = look_up_slots(client, coordinator_headers, running)
++    # How busy each day is, in words: the agent never reads out a number of slots.
+     assert found["dates"] == [
+-        {"date": "2030-01-10", "spoken": "10 January", "available_slot_count": 2},
+-        {"date": "2030-01-11", "spoken": "11 January", "available_slot_count": 1},
++        {"date": "2030-01-10", "spoken": "Thursday the 10th", "availability": "a few times"},
++        {"date": "2030-01-11", "spoken": "Friday the 11th", "availability": "just one time left"},
+     ]
+     assert "morning" not in found["next"].lower().replace("mornings or afternoons", "")
+     assert "Do NOT ask about mornings or afternoons" in found["next"]
+diff --git a/backend/tests/scenarios/test_chat.py b/backend/tests/scenarios/test_chat.py
+index 06941c5..4850f92 100644
+--- a/backend/tests/scenarios/test_chat.py
++++ b/backend/tests/scenarios/test_chat.py
+@@ -172,10 +172,11 @@ def test_booking_in_chat_offers_dates_then_times_then_asks_to_confirm(
+     add_slots(db, {0: (10, 14, 16), 1: (9, 11), 2: (9,)})
+     conversation_id, offer = to_dates(client, coordinator_headers, running)
+ 
+-    # The next two dates with their free-slot counts, never "morning or afternoon?".
++    # The next two dates, how busy each is in words (counts on the buttons), never "morning or
++    # afternoon?".
+     [line] = offer["replies"]
+-    assert line.startswith("The next available appointment dates are: ")
+-    assert "3 slots available" in line and "2 slots available" in line
++    assert line.startswith("The next days with free times are ")
++    assert "(a few times)" in line and "slots" not in line
+     assert "morning" not in line.lower() and "afternoon" not in line.lower()
+     dates = offer["choices"]
+     assert [c["kind"] for c in dates] == ["date", "date"]
+@@ -184,7 +185,9 @@ def test_booking_in_chat_offers_dates_then_times_then_asks_to_confirm(
+ 
+     times = say(client, coordinator_headers, conversation_id, dates[0]["value"])
+     assert [c["label"] for c in times["choices"]] == ["10:00 AM", "2:00 PM", "4:00 PM"]
+-    assert times["replies"][0].startswith(f"Available times on {dates[0]['value']}: ")
++    # The times are the buttons: the line does not read them all out.
++    day = dates[0]["value"]
++    assert times["replies"] == [f"Here are the free times on {day}. Which one would you like?"]
+ 
+     confirm = say(client, coordinator_headers, conversation_id, "2:00 PM")
+     assert confirm["replies"] == [
+@@ -216,10 +219,10 @@ def test_choose_another_slot_goes_back_to_the_dates(
+     confirm = say(client, coordinator_headers, conversation_id, "9")
+     assert "9:00 AM" in confirm["replies"][0]
+     again = say(client, coordinator_headers, conversation_id, "Choose another slot")
+-    assert again["replies"][0].startswith("The next available appointment dates are: ")
++    assert again["replies"][0].startswith("The next days with free times are ")
+     assert [c["kind"] for c in again["choices"]] == ["date", "date"]
+     unclear = say(client, coordinator_headers, conversation_id, "hmm, not sure")
+-    assert unclear["replies"][0].startswith("Sorry, which date would you like")
++    assert unclear["replies"][0].startswith("Sorry, which day would you like")
+     assert count(db, Appointment) == 0
+ 
+ 
+diff --git a/backend/tests/scenarios/test_clean.py b/backend/tests/scenarios/test_clean.py
+new file mode 100644
+index 0000000..db569f1
+--- /dev/null
++++ b/backend/tests/scenarios/test_clean.py
+@@ -0,0 +1,142 @@
++"""`python -m app.outreach.seed --clean`: campaign data goes; patients, slots, users and settings
++stay, with every slot free and every care gap open again."""
++
++from datetime import date, time
++
++import pytest
++from fastapi.testclient import TestClient
++from sqlalchemy import func, select
++from sqlalchemy.orm import Session
++
++from app.access.models import AppUser, AuditEvent
++from app.outreach import seed, worklist
++from app.outreach.clean import clean_campaign_data
++from app.outreach.enums import CareGapStatus, SlotStatus, WorklistItemType
++from app.outreach.models import (
++    Appointment,
++    AppointmentSlot,
++    CallOutcome,
++    Campaign,
++    CampaignCareGap,
++    CampaignMember,
++    Conversation,
++    ConversationTurn,
++    OutreachAttempt,
++    Patient,
++    PatientCareGap,
++    WorklistItem,
++)
++from tests.conftest import create_campaign_via_api, selectable_patient_ids
++from tests.scenarios.test_saved_calls import VERIFIED, running, simulate  # noqa: F401
++
++Headers = dict[str, str]
++BOOKING = (*VERIFIED, "yes", "no", "yes", "no problems", "the first one", "yes")
++CAMPAIGN_DATA = (
++    Campaign,
++    CampaignCareGap,
++    CampaignMember,
++    OutreachAttempt,
++    Conversation,
++    ConversationTurn,
++    CallOutcome,
++    WorklistItem,
++    Appointment,
++)
++
++
++def count(db: Session, model: type) -> int:
++    return db.scalar(select(func.count()).select_from(model)) or 0
++
++
++def free_slot(db: Session, hour: int) -> AppointmentSlot:
++    slot = AppointmentSlot(
++        appointment_date=date(2030, 1, 10),
++        start_time=time(hour, 0),
++        end_time=time(hour, 30),
++        provider_name="Dr. Chen",
++        location="Northside Primary Care, 45 Oak Avenue",
++        service="eye_exam",  # the Eye care gap's own slots
++    )
++    db.add(slot)
++    db.commit()
++    return slot
++
++
++@pytest.fixture
++def campaign_history(db: Session, running: dict[str, object]) -> dict[str, object]:  # noqa: F811
++    """A running campaign with a booked call, a second call and a worklist item."""
++    booked_slot = free_slot(db, 9)
++    spare_slot = free_slot(db, 10)
++    simulate(db, running, BOOKING)
++    simulate(db, running, (*VERIFIED, "call me later tomorrow at 5 pm"))
++    worklist.create_item(
++        db, None, running["member"].campaign_member_id, WorklistItemType.FOLLOW_UP, "Check in"
++    )
++    db.commit()
++    return {**running, "booked_slot": booked_slot, "spare_slot": spare_slot}
++
++
++def test_clean_removes_campaign_data_and_keeps_patients_slots_and_users(
++    db: Session, campaign_history: dict[str, object]
++) -> None:
++    for model in CAMPAIGN_DATA:
++        assert count(db, model) > 0, f"the fixture should have made {model.__tablename__}"
++    db.expire_all()
++    assert db.get(AppointmentSlot, campaign_history["booked_slot"].slot_id).slot_status is (
++        SlotStatus.BOOKED
++    )
++    gap = db.get(PatientCareGap, campaign_history["gap"].care_gap_id)
++    assert gap.status is CareGapStatus.APPOINTMENT_PENDING
++    users, patients, slots = count(db, AppUser), count(db, Patient), count(db, AppointmentSlot)
++
++    counts = clean_campaign_data(db)
++    db.commit()
++
++    for model in CAMPAIGN_DATA:
++        assert count(db, model) == 0, model.__tablename__
++    assert (count(db, AppUser), count(db, Patient), count(db, AppointmentSlot)) == (
++        users,
++        patients,
++        slots,
++    )
++    db.expire_all()
++    statuses = set(db.scalars(select(AppointmentSlot.slot_status)))
++    assert statuses == {SlotStatus.AVAILABLE}
++    assert set(db.scalars(select(PatientCareGap.status))) == {CareGapStatus.OPEN}
++    assert counts["campaigns"] == 1 and counts["appointments"] == 1
++    assert counts["slots_freed"] == 1 and counts["care_gaps_reopened"] == 1
++    [event] = db.scalars(select(AuditEvent).where(AuditEvent.action_type == "seed.clean")).all()
++    assert "campaigns: 1" in event.change_description
++
++
++def test_after_cleaning_a_new_campaign_can_be_run_on_the_same_patients(
++    client: TestClient,
++    db: Session,
++    coordinator_headers: Headers,
++    campaign_history: dict[str, object],
++) -> None:
++    clean_campaign_data(db)
++    db.commit()
++    kept = campaign_history["patient"].patient_id
++    # The kept patient's care gap is open again, so a new campaign can select them.
++    assert kept in selectable_patient_ids(client, coordinator_headers, "Eye")
++    create_campaign_via_api(client, coordinator_headers, patient_ids=[kept])
++    members = db.scalars(select(CampaignMember.patient_id)).all()
++    assert members == [kept]
++
++
++def test_the_command_asks_first_and_refuses_without_a_terminal(
++    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
++) -> None:
++    ran: list[bool] = []
++    monkeypatch.setattr("app.outreach.clean.clean_campaign_data", lambda db: ran.append(True))
++
++    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
++    with pytest.raises(SystemExit):
++        seed.clean(confirmed=False)
++    assert "add --yes" in capsys.readouterr().out and ran == []
++
++    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
++    monkeypatch.setattr("builtins.input", lambda prompt: "n")
++    seed.clean(confirmed=False)
++    assert "Nothing was changed" in capsys.readouterr().out and ran == []
+diff --git a/backend/tests/voice_agent/test_guardrails.py b/backend/tests/voice_agent/test_guardrails.py
+index 55b2784..f6f8e07 100644
+--- a/backend/tests/voice_agent/test_guardrails.py
++++ b/backend/tests/voice_agent/test_guardrails.py
+@@ -15,7 +15,7 @@ policy = ResponsePolicy()
+ @pytest.mark.parametrize("utterance, expected", [
+     ("I'm having chest pain", SafetyConcern.EMERGENCY),
+     ("my sugar is really low and I feel faint", SafetyConcern.EMERGENCY),
+-    ("I want to end my life", SafetyConcern.EMERGENCY),
++    ("I want to end my life", SafetyConcern.CRISIS),  # 988 and a person, not 911
+     ("Please stop calling me", SafetyConcern.OPT_OUT),
+     ("Can I talk to a real person?", SafetyConcern.HUMAN_REQUESTED),
+     ("Should I stop taking metformin?", SafetyConcern.CLINICAL_QUESTION),
+diff --git a/frontend/src/api/mock/mockCall.ts b/frontend/src/api/mock/mockCall.ts
+index a2289f9..48f4c0c 100644
+--- a/frontend/src/api/mock/mockCall.ts
++++ b/frontend/src/api/mock/mockCall.ts
+@@ -83,10 +83,14 @@ export function runMockCall(patient: Patient, gapLabel: string, slots: Slot[], l
+     value: dayWords(date),
+     kind: "date",
+   }));
++  // As the backend: how busy each day is in words (the counts are on the buttons).
++  const busy = (count: number) =>
++    count >= 10 ? "plenty of times" : count >= 5 ? "some times" : count >= 2 ? "a few times" : "just one time left";
++  const weekday = (date: string) => new Date(`${date}T00:00:00`).toLocaleDateString("en-US", { weekday: "long" });
+   const offerDates = () =>
+-    `The next available appointment dates are: ${dates
+-      .map((date) => `${dayWords(date)}: ${slotCount(byDate.get(date)!.length)} available`)
+-      .join("; ")}. Which date works for you?`;
++    `The next days with free times are ${dates
++      .map((date) => `${weekday(date)} ${dayWords(date)} (${busy(byDate.get(date)!.length)})`)
++      .join(" or ")}. Which day works for you?`;
+ 
+   let step = "greeting";
+   let verified = false;
+@@ -155,12 +159,12 @@ export function runMockCall(patient: Patient, gapLabel: string, slots: Slot[], l
+         times = byDate.get(day)!;
+         step = "time_selection";
+         choices = times.map((slot) => ({ label: clockTime(slot.startTime), value: clockTime(slot.startTime), kind: "time" }));
+-        agent(`Available times on ${dayWords(day)}: ${times.map((slot) => clockTime(slot.startTime)).join(", ")}. Which time would you like?`);
++        agent(`Here are the free times on ${dayWords(day)}. Which one would you like?`); // the times are the buttons
+       } else if (no(text)) {
+         end("refused", "That's fine. Thank you for your time. Goodbye.");
+       } else {
+         choices = dateChoices;
+-        agent(`Sorry, which date would you like: ${dates.map(dayWords).join(" or ")}?`);
++        agent(`Sorry, which day would you like: ${dates.map(dayWords).join(" or ")}?`);
+       }
+     } else if (step === "time_selection") {
+       const index = pickTime(text, times);
+diff --git a/frontend/src/features/chat/chat.test.tsx b/frontend/src/features/chat/chat.test.tsx
+index 19f3d0b..34113b8 100644
+--- a/frontend/src/features/chat/chat.test.tsx
++++ b/frontend/src/features/chat/chat.test.tsx
+@@ -28,13 +28,13 @@ const SLOTS: Slot[] = [
+ ];
+ 
+ describe("The scripted mock agent", () => {
+-  it("offers the next two dates with slot counts, then times, and books only after Confirm", () => {
++  it("offers the next two dates with how busy each is, then times, and books only after Confirm", () => {
+     const lines = ["yes this is me", "1951-02-11 and 10452", "yes"];
+     const offered = runMockCall(PATIENT, "HbA1c test", SLOTS, lines);
+     expect(offered.turns[0]).toMatchObject({ speaker: "agent" });
+     expect(offered.verified).toBe(true);
+     expect(offered.turns.at(-1)?.text).toBe(
+-      "The next available appointment dates are: 8 January: 1 slot available; 9 January: 1 slot available. Which date works for you?",
++      "The next days with free times are Tuesday 8 January (just one time left) or Wednesday 9 January (just one time left). Which day works for you?",
+     );
+     expect(offered.turns.at(-1)?.text).not.toMatch(/morning|afternoon/);
+     expect(offered.choices.map((choice) => choice.label)).toEqual(["8 Jan: 1 slot", "9 Jan: 1 slot"]);

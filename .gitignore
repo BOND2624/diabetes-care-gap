@@ -1,0 +1,12 @@
+node_modules/
+__pycache__/
+*.egg-info/
+.venv/
+dev.db
+*.db
+dist/
+coverage/
+.pytest_cache/
+.ruff_cache/
+backend/.env
+backend/outbox/

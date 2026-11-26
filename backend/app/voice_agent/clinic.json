@@ -1,0 +1,41 @@
+{
+  "_about": "Clinic rules that are not per campaign. Edit here, restart the server. Times are local to the call's timezone.",
+
+  "day_parts": [
+    {"name": "morning",   "starts": "00:00", "preferred": "10:00"},
+    {"name": "afternoon", "starts": "12:00", "preferred": "14:00"},
+    {"name": "evening",   "starts": "16:00", "preferred": "18:00"}
+  ],
+  "time_words": {"noon": "12:00", "night": "19:30", "tonight": "19:30"},
+
+  "care_items": {
+    "_about": "Approved, non-diagnostic wording the agent may use when asked what the care item involves.",
+    "hba1c_test": "A simple blood test, usually from your arm, that shows your average blood sugar over the past few months. It takes about 10 minutes, and your care team will tell you if you need to prepare."
+  },
+
+  "identity": {
+    "max_date_of_birth_attempts": 2
+  },
+
+  "callbacks": {
+    "default_time": "10:00",
+    "max_days_ahead": 60
+  },
+
+  "appointments": {
+    "slot_times": ["08:00", "09:00", "10:00", "11:00", "13:00", "14:00", "15:00", "16:00"],
+    "opening_hours": {"from": "08:00", "to": "18:00"},
+    "open_weekdays": ["monday", "tuesday", "wednesday", "thursday", "friday"],
+    "min_lead_hours": 4,
+    "options_per_offer": 3,
+    "days_after_campaign": 10,
+    "locations": {
+      "hba1c_test": "Northside Primary Care, 45 Oak Avenue",
+      "retinal_exam": "Northside Primary Care, 45 Oak Avenue",
+      "kidney_screening": "Northside Primary Care, 45 Oak Avenue",
+      "primary_care_follow_up": "Northside Primary Care, 45 Oak Avenue"
+    }
+  },
+
+  "scenario_clock": "2026-11-10T15:00:00+00:00"
+}

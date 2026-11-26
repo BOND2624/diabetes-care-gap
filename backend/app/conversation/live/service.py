@@ -1,0 +1,355 @@
+"""Live conversations: one patient, one engine, saved turn by turn.
+
+This is the entry point for a conversation that happens while someone is on the other end:
+today the Chat screen (a person plays the patient), later a phone line. Each conversation is a
+real call in this app's records: an outreach attempt and a conversation row are created when it
+starts, every exchange is written as it happens (turns, identity check, findings, escalations,
+bookings), and when it ends the headline outcome closes it and moves the patient on in the
+campaign, exactly as a batch call does. Nothing here is chat-specific except `channel`.
+
+Live engines are kept in memory, keyed by conversation id (one server process). A conversation
+left open by a restart is closed as dropped the next time its thread is opened.
+"""
+
+from __future__ import annotations
+
+import copy
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.access.audit import log_audit
+from app.conversation.adapters.contracts import Choice
+from app.conversation.live.engines import (
+    ConversationEngine,
+    Exchange,
+    LiveCallContext,
+    ScriptedEngine,
+)
+from app.conversation.recorder import CallRecorder
+from app.conversation.worker import _target_gap
+from app.core.config import get_settings
+from app.core.database import stamp, utc_now
+from app.core.errors import ApiError, not_found
+from app.outreach import calls
+from app.outreach.call_gates import campaign_block_reason, member_block_reason
+from app.outreach.enums import (
+    CampaignStatus,
+    EligibilityStatus,
+    OutcomeStatus,
+    WorkflowStatus,
+    WorklistItemType,
+    WorklistStatus,
+)
+from app.outreach.models import (
+    CallOutcome,
+    Campaign,
+    CampaignMember,
+    Conversation,
+    OutreachAttempt,
+    Patient,
+    WorklistItem,
+)
+from app.outreach.outcomes import NewOutcome, record_outcomes
+from app.outreach.pack import load_pack
+from app.voice_agent.config import agent_settings, realtime_settings
+
+MAX_MESSAGE_LENGTH = 1000
+IN_CONVERSATION = "in_conversation"
+AGENT_CALLED_BACK = "The voice agent called back (chat) at the patient's request."
+DROPPED_SUMMARY = "The conversation was interrupted (the server restarted) before it finished."
+
+BLOCK_MESSAGES = {
+    "campaign_not_running": "The campaign is not running.",
+    "not_eligible": "This patient is excluded from the campaign.",
+    "no_voice_consent": "The patient has no voice consent (or asked not to be contacted).",
+    "workflow_closed": "This patient is finished in this campaign (said no, or the care is done).",
+    "waiting_on_worklist": "A worklist item for this patient is still open; a person handles "
+    "the patient first. Resolve it (with 'resume calls') to talk again.",
+    "paused": "The patient is paused in this campaign (e.g. a visit is booked).",
+    "no_open_care_gap": "The patient has no open care gap this campaign is about.",
+}
+
+# Engine factory hook: tests plug in a realtime engine with a fake model.
+EngineFactory = Callable[[Session, LiveCallContext], ConversationEngine]
+_engine_factory: EngineFactory | None = None
+
+
+def use_engine_factory(factory: EngineFactory | None) -> None:
+    global _engine_factory
+    _engine_factory = factory
+
+
+@dataclass
+class LiveCall:
+    context: LiveCallContext
+    engine: ConversationEngine
+    recorder: CallRecorder
+    channel: str
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    waiting_for_person: bool = False
+    choices: list[Choice] = field(default_factory=list)  # buttons under the latest agent line
+
+
+_calls: dict[str, LiveCall] = {}
+_registry = threading.Lock()
+
+
+def live_call(conversation_id: str) -> LiveCall | None:
+    return _calls.get(conversation_id)
+
+
+def live_call_for_member(campaign_member_id: str) -> LiveCall | None:
+    return next(
+        (c for c in list(_calls.values()) if c.context.campaign_member_id == campaign_member_id),
+        None,
+    )
+
+
+# ---------------------------------------------------------------------- which engine
+def engine_name() -> str:
+    settings = get_settings()
+    if settings.agent_engine == "auto":
+        return "realtime" if realtime_settings(settings).is_configured else "scripted"
+    return settings.agent_engine
+
+
+def _build_engine(db: Session, context: LiveCallContext, prior_attempts: int) -> ConversationEngine:
+    if _engine_factory is not None:
+        return _engine_factory(db, context)
+    if engine_name() == "realtime":
+        from app.conversation.live.realtime_engine import RealtimeEngine, callback_hours
+
+        settings = agent_settings()
+        return RealtimeEngine(context, settings, callback_hours(db, settings.timezone),
+                              prior_attempts=prior_attempts)
+    return ScriptedEngine(context, load_pack())
+
+
+# ---------------------------------------------------------------------- may we talk now?
+def open_items(db: Session, campaign_member_id: str) -> list[WorklistItem]:
+    return list(
+        db.scalars(
+            select(WorklistItem).where(
+                WorklistItem.campaign_member_id == campaign_member_id,
+                WorklistItem.status != WorklistStatus.RESOLVED,
+            )
+        )
+    )
+
+
+def block_reason(db: Session, campaign: Campaign, member: CampaignMember) -> str | None:
+    """Rules that stop a conversation outright: the same ones that stop the agent's calls.
+
+    Timing rules (calling window, daily limit, retry spacing, attempts) do not block a chat, as
+    for any manual call; `timing_notes` reports them instead.
+    """
+    if campaign.status is not CampaignStatus.RUNNING:
+        return "campaign_not_running"
+    if member.eligibility_status is not EligibilityStatus.ELIGIBLE:
+        return "not_eligible"
+    patient = db.get(Patient, member.patient_id)
+    if patient is None or not patient.voice_consent:
+        return "no_voice_consent"
+    if member.workflow_status is WorkflowStatus.CLOSED:
+        return "workflow_closed"
+    if member.workflow_status is WorkflowStatus.PAUSED:
+        items = open_items(db, member.campaign_member_id)
+        callbacks = [i for i in items if i.item_type is WorklistItemType.CALLBACK]
+        if not (callbacks and len(callbacks) == len(items)):
+            return "waiting_on_worklist" if items else "paused"
+    if _target_gap(db, campaign.campaign_id, member.patient_id) is None:
+        return "no_open_care_gap"
+    return None
+
+
+def timing_notes(db: Session, campaign: Campaign, member: CampaignMember) -> list[str]:
+    """What would stop a scheduled call right now. A chat goes ahead anyway (manual call)."""
+    reasons = [campaign_block_reason(campaign, utc_now())]
+    if member.workflow_status is WorkflowStatus.OPEN:
+        reasons.append(member_block_reason(db, campaign, member))
+    return [r for r in reasons if r and r != "campaign_not_running"]
+
+
+# ---------------------------------------------------------------------- the conversation
+def load_member(db: Session, campaign_member_id: str) -> tuple[CampaignMember, Campaign, Patient]:
+    member = db.get(CampaignMember, campaign_member_id)
+    if member is None:
+        raise not_found("Campaign member")
+    campaign = db.get(Campaign, member.campaign_id)
+    patient = db.get(Patient, member.patient_id)
+    if campaign is None or patient is None:
+        raise not_found("Campaign member")
+    return member, campaign, patient
+
+
+def start(
+    db: Session, actor_id: str | None, campaign_member_id: str, channel: str = "chat"
+) -> tuple[str, Exchange, bool]:
+    """Starts a conversation with this campaign member, or continues the one in progress.
+    Returns (conversation id, what the agent said, whether it is a new conversation)."""
+    with _registry:
+        existing = live_call_for_member(campaign_member_id)
+    if existing is not None:
+        return existing.context.conversation_id, Exchange(), False
+    close_orphans(db, campaign_member_id)
+    member, campaign, patient = load_member(db, campaign_member_id)
+    reason = block_reason(db, campaign, member)
+    if reason is not None:
+        raise ApiError(409, reason, BLOCK_MESSAGES[reason])
+    _take_due_callback(db, actor_id, member)
+    gap = _target_gap(db, campaign.campaign_id, member.patient_id)
+    assert gap is not None  # checked by block_reason
+    prior = db.scalar(
+        select(func.count()).where(OutreachAttempt.campaign_member_id == campaign_member_id)
+    )
+    attempt = calls.create_attempt(db, actor_id, campaign_member_id)
+    conversation = calls.open_conversation(db, actor_id, attempt.attempt_id)
+    context = LiveCallContext(
+        campaign_id=campaign.campaign_id,
+        campaign_member_id=campaign_member_id,
+        attempt_id=attempt.attempt_id,
+        conversation_id=conversation.conversation_id,
+        patient_id=patient.patient_id,
+        first_name=patient.first_name,
+        date_of_birth=patient.date_of_birth,
+        zip_code=patient.zip_code,
+        phone_number=patient.phone_number,
+        language=patient.preferred_language,
+        care_gap_id=gap.care_gap_id,
+        care_gap_code=gap.care_gap_code,
+        campaign_dates=(campaign.start_date, campaign.end_date),
+        timezone=agent_settings().timezone,
+    )
+    engine = _build_engine(db, context, prior or 0)
+    conversation.channel = channel
+    conversation.agent_engine = engine.name
+    member.member_status = IN_CONVERSATION
+    stamp(member, actor_id)
+    log_audit(db, actor_id, f"{channel}.start", "conversation", conversation.conversation_id,
+              f"{engine.name} agent")
+    call = LiveCall(context, engine,
+                    CallRecorder(attempt.attempt_id, conversation.conversation_id,
+                                 gap.care_gap_id, live=True), channel)
+    exchange = engine.start(db)
+    _after_exchange(db, actor_id, call, exchange)
+    if not exchange.ended:
+        with _registry:
+            _calls[conversation.conversation_id] = call
+    return conversation.conversation_id, exchange, True
+
+
+def say(db: Session, actor_id: str | None, conversation_id: str, text: str) -> Exchange:
+    text = text.strip()
+    if not text:
+        raise ApiError(422, "empty_message", "Type what the patient says")
+    if len(text) > MAX_MESSAGE_LENGTH:
+        raise ApiError(422, "message_too_long", f"At most {MAX_MESSAGE_LENGTH} characters")
+    call = _require_live(db, conversation_id)
+    with call.lock:
+        if conversation_id not in _calls:
+            raise ApiError(409, "conversation_ended", "This conversation has ended")
+        recorder = copy.deepcopy(call.recorder)
+        try:
+            exchange = call.engine.patient_says(db, text)
+            _after_exchange(db, actor_id, call, exchange)
+        except Exception:
+            call.recorder = recorder  # the request rolls back: so does what was marked saved
+            raise
+    return exchange
+
+
+def end(db: Session, actor_id: str | None, conversation_id: str) -> Exchange:
+    """The patient's side hangs up (the End button on the Chat screen)."""
+    call = _require_live(db, conversation_id)
+    with call.lock:
+        if conversation_id not in _calls:
+            raise ApiError(409, "conversation_ended", "This conversation has ended")
+        exchange = call.engine.hang_up(db)
+        exchange.ended = True
+        _after_exchange(db, actor_id, call, exchange)
+    return exchange
+
+
+def _require_live(db: Session, conversation_id: str) -> LiveCall:
+    call = _calls.get(conversation_id)
+    if call is not None:
+        return call
+    conversation = db.get(Conversation, conversation_id)
+    if conversation is None:
+        raise not_found("Conversation")
+    if conversation.ended_at is None:
+        _close_dropped(db, conversation)
+        raise ApiError(409, "conversation_lost",
+                       "This conversation was interrupted and has been closed. Start a new one.")
+    raise ApiError(409, "conversation_ended", "This conversation has ended")
+
+
+def _after_exchange(db: Session, actor_id: str | None, call: LiveCall, exchange: Exchange) -> None:
+    call.waiting_for_person = call.waiting_for_person or exchange.waiting_for_person
+    call.choices = list(exchange.choices)
+    call.recorder.sync(db, call.engine.progress())
+    if exchange.ended:
+        _finish(db, actor_id, call)
+
+
+def _finish(db: Session, actor_id: str | None, call: LiveCall) -> None:
+    final = call.engine.final(db)
+    conversation = call.recorder.finish(
+        db, final.progress, summary=final.summary, metrics=final.metrics, callback=final.callback
+    )
+    log_audit(db, actor_id, f"{call.channel}.end", "conversation", conversation.conversation_id,
+              conversation.outcome_status.value if conversation.outcome_status else None)
+    with _registry:
+        _calls.pop(call.context.conversation_id, None)
+
+
+def _take_due_callback(db: Session, actor_id: str | None, member: CampaignMember) -> None:
+    """Talking to a patient who asked for a callback IS that callback: the item is resolved and
+    the patient is back in the calls, as when the agent makes a booked callback itself."""
+    if member.workflow_status is not WorkflowStatus.PAUSED:
+        return
+    for item in open_items(db, member.campaign_member_id):
+        item.status = WorklistStatus.RESOLVED
+        item.resolution_notes = AGENT_CALLED_BACK
+        stamp(item, actor_id)
+        log_audit(db, actor_id, "worklist.agent_callback", "worklist_item", item.worklist_item_id)
+    member.workflow_status = WorkflowStatus.OPEN
+    stamp(member, actor_id)
+
+
+# ---------------------------------------------------------------------- after a restart
+def close_orphans(db: Session, campaign_member_id: str | None = None) -> int:
+    query = (
+        select(Conversation)
+        .join(OutreachAttempt, OutreachAttempt.attempt_id == Conversation.attempt_id)
+        .where(Conversation.ended_at.is_(None), Conversation.channel != "voice")
+    )
+    if campaign_member_id is not None:
+        query = query.where(OutreachAttempt.campaign_member_id == campaign_member_id)
+    closed = 0
+    for conversation in db.scalars(query).all():
+        if conversation.conversation_id not in _calls:
+            _close_dropped(db, conversation)
+            closed += 1
+    return closed
+
+
+def _close_dropped(db: Session, conversation: Conversation) -> None:
+    has_primary = db.scalar(
+        select(func.count()).select_from(CallOutcome).where(
+            CallOutcome.attempt_id == conversation.attempt_id, CallOutcome.is_primary
+        )
+    )
+    if not has_primary:
+        record_outcomes(db, None, conversation.attempt_id,
+                        [NewOutcome("CALL_DROPPED_PENDING", is_primary=True,
+                                    next_action="Retry queue")],
+                        conversation.conversation_id)
+    attempt = db.get(OutreachAttempt, conversation.attempt_id)
+    status = (attempt.outcome_status if attempt else None) or OutcomeStatus.UNREACHABLE
+    calls.close_conversation(db, None, conversation.conversation_id, status,
+                             summary=DROPPED_SUMMARY, next_action="Retry queue")
