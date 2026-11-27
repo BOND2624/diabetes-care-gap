@@ -15,7 +15,6 @@ from app.core.config import get_settings
 
 @dataclass(frozen=True)
 class PackRules:
-    require_voice_consent: bool
     require_program_member: bool
     exclude_existing_appointment: bool
     excluded_contact_preferences: tuple[str, ...]

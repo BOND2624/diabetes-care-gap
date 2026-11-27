@@ -71,8 +71,6 @@ _ENGLISH = {
     # The greeting: the same fixed lines as the realtime agent (app/voice_agent/greeting_gate.py).
     "wrong_person": "Oh, I'm sorry to bother you. Have a good day. Goodbye.",
     "third_party": "Okay, no problem. We'll try again another time. Thanks, goodbye.",
-    "busy_ask_time": "No problem at all. When would be a better time to call you?",
-    "busy_goodbye": "No worries, we'll try you again another time. Bye for now.",
     # Same lines as the realtime agent (app/voice_agent/call_conduct.py).
     "identity_explain": "I understand. I only use it to make sure I'm speaking with the right "
     "person, and I can't share any details without it. Could you tell me your date of birth, or "

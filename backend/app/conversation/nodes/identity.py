@@ -1,8 +1,11 @@
 """Call opening: greeting, AI disclosure, verification, purpose, always in that order.
 
 Before identity is confirmed the caller is never pushed: the greeting gate (shared with the
-realtime agent, app/voice_agent/greeting_gate.py) decides what a busy caller, someone else, a
-wrong number or a voicemail hears, and how the call is recorded.
+realtime agent, app/voice_agent/greeting_gate.py) decides what someone else, a wrong number or a
+voicemail hears, and how the call is recorded. A patient who does not want to talk now (at the
+greeting, or when asked for the date of birth) is not asked for the date of birth: the agent offers
+callback days and times from its own call calendar straight away and says nothing about the care
+gap (nobody is verified yet).
 """
 
 from app.conversation.state import CallState, CallStep, RecordedOutcome
@@ -28,33 +31,18 @@ def _greeting_gate(
 
     `at_greeting`: the caller's first answer. Later (at the date of birth) a bare "no" is not
     "someone else answered", and a voicemail can no longer pick up."""
-    asked = state.asked_for_better_time
-    reply = classify(utterance, first_line=at_greeting and not asked, asked_for_time=asked)
-    if reply is None:
+    reply = classify(utterance, first_line=at_greeting, asked_for_time=False)
+    if reply is None or reply is GreetingReply.GO_AHEAD:
         return None
     if reply is GreetingReply.VOICEMAIL:
         state.end_call(OutcomeStatus.UNREACHABLE, "MACHINE_DETECTED_NO_MESSAGE", "Retry queue")
         return ""  # no message is left on an answering machine
     if reply is GreetingReply.WRONG_NUMBER:
         return _wrong_number(state, tools)
-    planner = tools.calls
-    if reply in (GreetingReply.BUSY, GreetingReply.GO_AHEAD) and planner is not None and (
-        planner.names_a_time(utterance)
-    ):
-        from app.conversation.nodes.callbacks import offer_call_dates
-
-        return offer_call_dates(state, utterance, tools)  # the time they named is kept
-    if reply is GreetingReply.GO_AHEAD:
-        state.step = CallStep.VERIFICATION
-        return tools.say(state, "disclosure_and_verify")
     if reply is GreetingReply.NOT_THE_PATIENT:
         state.end_call(OutcomeStatus.UNREACHABLE, "THIRD_PARTY_NO_CONTACT", "Retry later")
         return tools.say(state, "third_party")
-    if not asked:
-        state.asked_for_better_time = True
-        return tools.say(state, "busy_ask_time")
-    state.end_call(OutcomeStatus.UNREACHABLE, "BUSY", "Retry later: the patient could not talk")
-    return tools.say(state, "busy_goodbye")
+    return _callback_without_verifying(state, utterance, tools)  # busy: offer callback times
 
 
 def handle_greeting(state: CallState, utterance: str, tools: CallTools) -> str:
@@ -67,6 +55,8 @@ def handle_greeting(state: CallState, utterance: str, tools: CallTools) -> str:
     if intent == "third_party":
         state.end_call(OutcomeStatus.UNREACHABLE, "THIRD_PARTY_NO_CONTACT", "Retry later")
         return tools.say(state, "third_party")
+    if intent == "later":
+        return _callback_without_verifying(state, utterance, tools)
     state.step = CallStep.VERIFICATION
     return tools.say(state, "disclosure_and_verify")
 
@@ -78,16 +68,25 @@ def _identity_matches(state: CallState, spoken: dict[str, str]) -> bool:
     )
 
 
+def _callback_without_verifying(state: CallState, utterance: str, tools: CallTools) -> str:
+    """They don't want to talk now: no date of birth, no care-gap details. Offer callback days and
+    times from the agent's call calendar (or keep a time they named)."""
+    from app.conversation.nodes.callbacks import offer_call_dates
+
+    return offer_call_dates(state, utterance, tools)
+
+
 def handle_verification(state: CallState, utterance: str, tools: CallTools) -> str:
     if _identity_matches(state, tools.model.extract(utterance, "verification")):
         state.verified = True
         state.step = CallStep.PURPOSE
         return tools.say(state, "purpose", gap_words=tools.gap_words(state))
-
     # "Yes it's me... actually I'm driving": still before identity, so the same gate applies.
     gated = _greeting_gate(state, utterance, tools, at_greeting=False)
     if gated is not None:
         return gated
+    if tools.intent(utterance) == "later":
+        return _callback_without_verifying(state, utterance, tools)
 
     state.failed_verifications += 1
     if state.failed_verifications >= MAX_VERIFICATION_ATTEMPTS:

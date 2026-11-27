@@ -172,7 +172,6 @@ def import_patients_csv(db: Session, actor_id: str, content: str) -> int:
                 "zip_code": row["zip_code"],
                 "preferred_language": LANGUAGE,  # English only, whatever the file says
                 "contact_preference": ContactPreference(row.get("contact_preference") or "voice"),
-                "voice_consent": (row.get("voice_consent") or "").lower() == "true",
                 "in_diabetes_program": (row.get("in_diabetes_program") or "true").lower() == "true",
                 "calling_window_start": _optional_time(row.get("calling_window_start")),
                 "calling_window_end": _optional_time(row.get("calling_window_end")),

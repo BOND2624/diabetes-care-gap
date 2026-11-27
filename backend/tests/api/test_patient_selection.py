@@ -2,11 +2,13 @@
 
 from datetime import time, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.database import utc_now
+from app.outreach.enums import ContactPreference
 from app.outreach.models import AppointmentSlot, Campaign, CampaignMember
 from tests.conftest import (
     API,
@@ -78,14 +80,14 @@ def test_only_the_selected_patients_are_called_and_each_is_checked_again(
 ) -> None:
     chosen = eye_patient(db)
     not_chosen = eye_patient(db)
-    no_consent = eye_patient(db, voice_consent=False)
+    no_consent = eye_patient(db, contact_preference=ContactPreference.MAIL)
 
     response = create(client, coordinator_headers, [chosen, no_consent, "MRN-999"])
     assert response.status_code == 201
     body = response.json()
     assert (body["selected_count"], body["rejected_count"]) == (1, 2)
     assert {(row["patient_id"], row["reason"]) for row in body["rejected"]} == {
-        (no_consent, "no_voice_consent"),
+        (no_consent, "contact_preference_mail"),
         ("MRN-999", "no_open_care_gap"),
     }
     # The unselected eligible patient is not a member; the excluded one is listed with why.
@@ -97,7 +99,7 @@ def test_only_the_selected_patients_are_called_and_each_is_checked_again(
 def test_selecting_only_patients_who_fail_the_check_saves_nothing(
     client: TestClient, db: Session, coordinator_headers: Headers
 ) -> None:
-    no_consent = eye_patient(db, voice_consent=False)
+    no_consent = eye_patient(db, contact_preference=ContactPreference.MAIL)
     response = create(client, coordinator_headers, [no_consent])
     assert response.status_code == 422
     assert response.json()["error"] == "no_patients_selected"
@@ -173,22 +175,68 @@ def test_add_patients_rechecks_capacity_and_never_adds_more_than_it_allows(
     }
     assert addable == set(extra)
 
-    too_many = client.post(
-        f"{url}/members", json={"patient_ids": extra}, headers=admin_headers
-    )
-    assert too_many.status_code == 409
-    assert too_many.json()["error"] == "capacity_exceeded"
-
-    added = client.post(
-        f"{url}/members", json={"patient_ids": extra[:2]}, headers=admin_headers
-    ).json()
-    assert (added["added"], added["rejected"], added["remaining_capacity"]) == (2, [], 0)
+    # Three chosen, room for two: the first two are added, the third is refused for lack of a slot.
+    added = client.post(f"{url}/members", json={"patient_ids": extra}, headers=admin_headers)
+    assert added.status_code == 200, added.text
+    body = added.json()
+    assert (body["added"], body["remaining_capacity"]) == (2, 0)
+    assert body["rejected"] == [{"patient_id": extra[2], "reason": "no_free_slot"}]
     eligible = db.scalar(
         select(func.count())
         .select_from(CampaignMember)
         .where(CampaignMember.campaign_id == campaign_id)
     )
     assert eligible == 3
+
+
+# ------------------------------------------- the list never holds more patients than slots
+@pytest.mark.real_slot_limit
+def test_creating_with_more_patients_than_slots_takes_the_first_ones_that_fit(
+    client: TestClient, db: Session, coordinator_headers: Headers
+) -> None:
+    chosen = [eye_patient(db) for _ in range(5)]
+    free_slots(db, 3)
+    response = create(client, coordinator_headers, chosen)
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert (body["selected_count"], body["rejected_count"]) == (3, 2)
+    assert body["rejected"] == [
+        {"patient_id": patient_id, "reason": "no_free_slot"} for patient_id in chosen[3:]
+    ]
+    listed = members(client, coordinator_headers, body["campaign_id"])
+    assert listed == sorted((patient_id, "eligible") for patient_id in chosen[:3])
+
+
+@pytest.mark.real_slot_limit
+def test_a_campaign_with_no_free_slot_is_not_created(
+    client: TestClient, db: Session, coordinator_headers: Headers
+) -> None:
+    response = create(client, coordinator_headers, [eye_patient(db)])
+    assert response.status_code == 409
+    assert response.json()["error"] == "no_capacity"
+    assert db.scalar(select(func.count()).select_from(Campaign)) == 0  # nothing saved
+
+
+@pytest.mark.real_slot_limit
+def test_editing_a_draft_and_the_admins_change_are_capped_by_the_slots(
+    client: TestClient, db: Session, coordinator_headers: Headers, admin_headers: Headers
+) -> None:
+    chosen = [eye_patient(db) for _ in range(4)]
+    free_slots(db, 2)
+    campaign_id = create(client, coordinator_headers, chosen[:1]).json()["campaign_id"]
+    url = f"{API}/campaigns/{campaign_id}"
+
+    edited = client.patch(url, json={"patient_ids": chosen}, headers=coordinator_headers).json()
+    assert (edited["selected_count"], edited["rejected_count"]) == (2, 2)
+
+    assert client.post(f"{url}/submit", headers=coordinator_headers).status_code == 200
+    changed = client.put(
+        f"{url}/selection", json={"patient_ids": chosen[::-1]}, headers=admin_headers
+    ).json()
+    assert changed["selected_count"] == 2
+    assert {row["reason"] for row in changed["rejected"]} == {"no_free_slot"}
+    listed = members(client, admin_headers, campaign_id)
+    assert listed == sorted((patient_id, "eligible") for patient_id in chosen[:1:-1])
 
 
 def test_a_member_is_not_added_twice(

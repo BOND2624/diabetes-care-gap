@@ -126,6 +126,15 @@ def worklist_alerts(db: DbSession, _: CanManageWorklist) -> WorklistAlertsOut:
     return WorklistAlertsOut(unassigned=count, message=unassigned_alert(count))
 
 
+@router.get("/{item_id}")
+def get_item(item_id: str, db: DbSession, principal: CanViewWorklist) -> WorklistItemOut:
+    """One item (the Chat's "Chat on behalf of Worklist item" line): only for the person it is
+    assigned to, or a coordinator who runs the list."""
+    item = worklist.get_item(db, item_id)
+    worklist.check_can_open(principal, item)
+    return _one(db, item)
+
+
 @router.post("/{item_id}/assign")
 def assign_item(
     item_id: str, body: AssignRequest, db: DbSession, principal: CanManageWorklist

@@ -16,7 +16,7 @@ Both agents share the classifier (`SafetyGuard`) and the greeting gate. The appr
 | # | Scenario | What happens (fixed line → outcome) | Decided by | Test |
 |---|---|---|---|---|
 | 1 | Appointment needed (happy path) | Identity → purpose → aware → reason → offer → days → times → "Just to confirm…" → booked → reminder → close | Prompt + tools | `test_chat.py::test_realtime_agent_books_through_the_apps_slots`, `test_call_flows.py::test_scenario_1_happy_path_books_only_after_explicit_yes` |
-| 2 | No answer or busy line | Nothing is said → `NO_ANSWER` / `BUSY`, retry. A *person* who is busy is handled at the greeting: asked once, then `BUSY` | Dialer; Gate | `test_core_scenarios.py::test_the_reported_busy_caller_is_asked_once_and_never_for_a_date_of_birth` |
+| 2 | No answer or busy line | Nothing is said → `NO_ANSWER` / `BUSY`, retry. A *person* who is busy is never asked for a date of birth: the Chat (approved-script agent) offers callback days and times from the agent's calendar → `CALLBACK_SCHEDULED`; the realtime agent asks once when suits them, then `BUSY` | Dialer; Gate | `test_core_scenarios.py::test_the_reported_busy_caller_is_asked_once_and_never_for_a_date_of_birth` |
 | 3 | Voicemail | Nothing is said, no message is left → `MACHINE_DETECTED_NO_MESSAGE` | Gate | `test_core_scenarios.py::test_3_a_voicemail_gets_no_message` |
 | 4 | Wrong number | "Oh, I'm sorry to bother you…" → `WRONG_NUMBER`, a person confirms the number | Gate | `test_core_scenarios.py::test_4_wrong_number`, `test_call_flows.py::test_scenario_4_wrong_number_discloses_nothing` |
 | 5 | Call drops mid-call | The open conversation is closed as `CALL_DROPPED_PENDING` → retry queue | System (`live/service.close_orphans`) | `test_agent_outcomes.py::test_a_dropped_call_goes_back_in_the_queue` |
@@ -71,7 +71,7 @@ need a decision or a clearer definition:
   escalation when a person misses their callback time.
 
 Scenarios 35-38 were added from this review (the same lines in both agents, with the outcome codes
-`IDENTITY_DECLINED` and `ABUSIVE_CALL_ENDED`, added by migration 0023). Still worth adding:
+`IDENTITY_DECLINED` and `ABUSIVE_CALL_ENDED`, added by migration 0024). Still worth adding:
 
 - **The patient has died** ("she passed away"). Outreach should stop for good, with a kind line; it
   is currently treated as "someone else answered", which leads to a retry.

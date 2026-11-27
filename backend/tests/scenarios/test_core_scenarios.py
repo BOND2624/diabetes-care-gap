@@ -15,7 +15,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.conversation.live import service as live
-from app.conversation.nodes.identity import handle_greeting
 from app.core.config import get_settings
 from app.core.database import utc_now
 from app.outreach import appointments
@@ -354,11 +353,18 @@ def test_scripted_agent_safety_events_match_the_realtime_agent(line: str, code: 
     assert primary_code(state) == code
 
 
-def test_scripted_agent_busy_caller_is_asked_once_then_let_go() -> None:
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["hi, i wont be able to talk right now"],  # at the greeting
+        ["yes this is me", "actually I'm driving, can t talk"],  # when asked for the date of birth
+    ],
+)
+def test_scripted_agent_busy_caller_gets_a_callback_never_a_date_of_birth(lines: list[str]) -> None:
     state = new_call()
-    replies = run(state, ["hi, i wont be able to talk right now", "can t talk right now"])
-    assert "date of birth" not in " ".join(replies[1:])
-    assert primary_code(state) == "BUSY"
+    replies = run(state, lines)
+    assert "date of birth" not in replies[-1] and "eye" not in replies[-1].lower()
+    assert primary_code(state) == "CALLBACK_SCHEDULED"
 
 
 def test_scripted_agent_voicemail_and_third_party() -> None:
@@ -368,13 +374,6 @@ def test_scripted_agent_voicemail_and_third_party() -> None:
     someone_else = new_call()
     run(someone_else, ["this is her husband"])
     assert primary_code(someone_else) == "THIRD_PARTY_NO_CONTACT"
-
-
-def test_scripted_agent_busy_then_go_ahead_asks_for_identity() -> None:
-    state = new_call()
-    run(state, ["sorry, I'm busy", "ok go ahead"])
-    assert state.outcome_status is None and "date of birth" in state.turns[-1].agent_utterance
-    assert handle_greeting  # the greeting node owns this rule
 
 
 # ------------------------------------------------------------ system-level scenarios

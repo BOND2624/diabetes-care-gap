@@ -27,7 +27,7 @@ class CampaignOut(BaseModel):
 
 class RejectedPatientOut(BaseModel):
     patient_id: str  # the MRN
-    reason: str  # e.g. no_voice_consent, already_enrolled, no_open_care_gap, already_member
+    reason: str  # e.g. contact_preference_mail, already_enrolled, no_open_care_gap, already_member
 
 
 class CampaignCreate(BaseModel):

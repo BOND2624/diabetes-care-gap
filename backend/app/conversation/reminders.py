@@ -2,8 +2,8 @@
 
 Each booked visit that starts tomorrow (clinic local date) gets one reminder, in English, by text
 message when they prefer texts and by an automated call otherwise (a letter
-cannot arrive in a day). A patient who asked not to be contacted (voice consent withdrawn,
-"suppress on all channels") gets none. The send time and channel are saved on the appointment,
+cannot arrive in a day). A patient who asked not to be contacted ("stop calling me": closed in
+their campaigns) gets none. The send time and channel are saved on the appointment,
 so a reminder is never sent twice and staff can see that it went out.
 """
 
@@ -16,7 +16,7 @@ from app.access.audit import log_audit
 from app.conversation.adapters.contracts import ReminderFailed, ReminderSender
 from app.conversation.adapters.database_scheduler import spoken_slot
 from app.core.database import as_utc, stamp, utc_now
-from app.outreach.enums import AppointmentStatus, CareGapStatus, ContactPreference
+from app.outreach.enums import AppointmentStatus, CareGapStatus, ContactPreference, WorkflowStatus
 from app.outreach.models import (
     Appointment,
     AppointmentSlot,
@@ -60,10 +60,12 @@ def send_due_reminders(
         patient = db.get(Patient, member.patient_id) if member else None
         slot = db.get(AppointmentSlot, appointment.slot_id)
         gap = db.get(PatientCareGap, appointment.care_gap_id)
+        # "Stop calling me" closes the patient in their campaigns: no reminder either.
+        stopped = member is not None and member.workflow_status is WorkflowStatus.CLOSED
         # Reminder gates (scenarios 27-31): only BOOKED visits are due, so completed, cancelled
         # and moved ones never are; a care gap already closed (or missing: nothing to check it
         # against) gets none.
-        if (patient is None or slot is None or not patient.voice_consent
+        if (patient is None or slot is None or stopped
                 or gap is None or gap.status is CareGapStatus.CLOSED):
             counts["reminders_not_sent"] += 1
             continue

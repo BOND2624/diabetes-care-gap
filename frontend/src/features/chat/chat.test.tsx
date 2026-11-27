@@ -17,7 +17,6 @@ const PATIENT: Patient = {
   zipCode: "10452",
   preferredLanguage: "en",
   contactPreference: "voice",
-  voiceConsent: true,
   inDiabetesProgram: true,
   callingWindowStart: null,
   callingWindowEnd: null,
@@ -69,9 +68,44 @@ describe("Chat", () => {
     expect(links).not.toContain("Patient call");
   });
 
-  it("is not offered to staff", async () => {
+  it("gives staff no campaign patient list, only the thread of a Worklist item they open", async () => {
     renderApp({ route: "/chat", role: "staff" });
-    expect(await screen.findByRole("heading", { name: "Not authorized" })).toBeInTheDocument();
+    expect(await screen.findByText("Use Start Chat on a Worklist item to talk with its patient.")).toBeInTheDocument();
+    expect(screen.queryByRole("form", { name: "Choose a campaign" })).not.toBeInTheDocument();
+  });
+
+  it("opens the patient's thread straight from a Worklist item (Open Chat)", async () => {
+    renderApp({ route: "/chat?campaign=c-1&member=c-1-m3&item=w-1", role: "staff" });
+    const thread = await screen.findByRole("region", { name: "Conversation" });
+    expect(await within(thread).findByRole("button", { name: /Start (a new |another )?conversation/ })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Back to the Worklist item/ })).toHaveAttribute("href", "/worklist?item=w-1");
+    expect(screen.queryByRole("region", { name: "Patients" })).not.toBeInTheDocument();
+  });
+
+  it("from a Worklist item it is one chat: the earlier conversation stays open above the new one", async () => {
+    const user = userEvent.setup();
+    renderApp({ route: "/chat?campaign=c-1&member=c-1-m3&item=w-1&start=1", role: "staff_coordinator" });
+    const live = await screen.findByRole("list", { name: "Live conversation" });
+    await vi.waitFor(() => expect(within(live).getAllByText("Agent").length).toBeGreaterThan(0));
+    const firstLine = within(live).getAllByText("Agent")[0]!.nextSibling!.textContent!;
+    await user.click(screen.getByRole("button", { name: "Hang up" }));
+    await user.click(await screen.findByRole("button", { name: "Start another conversation" }));
+
+    // The first conversation's lines are in the same window, with a divider, not folded away.
+    await vi.waitFor(() => {
+      const window = screen.getByRole("list", { name: "Live conversation" });
+      expect(within(window).getAllByRole("separator").length).toBeGreaterThan(0);
+      expect(within(window).getAllByText(firstLine).length).toBeGreaterThan(0);
+      expect(within(window).getAllByText("Agent").length).toBeGreaterThan(1);
+    });
+    expect(screen.queryByLabelText("Earlier conversations")).not.toBeInTheDocument();
+  });
+
+  it("opens the linked thread for a campaign coordinator too, with the campaign chosen", async () => {
+    renderApp({ route: "/chat?campaign=c-1&member=c-1-m3", role: "campaign_coordinator" });
+    const thread = await screen.findByRole("region", { name: "Conversation" });
+    expect(await within(thread).findByRole("button", { name: /Start (a new |another )?conversation/ })).toBeInTheDocument();
+    expect(screen.getByLabelText("Campaign")).toHaveValue("c-1");
   });
 
   it("replaces the old Patient call address", async () => {
@@ -122,7 +156,9 @@ describe("Chat", () => {
       expect.stringMatching(/^\/worklist\?item=/),
     );
     expect(within(done).getByRole("link", { name: "Return to Campaign" })).toHaveAttribute("href", "/campaigns/c-1");
-    expect(within(done).getByRole("button", { name: "Select Another Patient" })).toBeInTheDocument();
+    // The patient list stays on the left: no "Select Another Patient" button.
+    expect(within(done).queryByRole("button", { name: "Select Another Patient" })).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Patients" })).toBeInTheDocument();
     const completed = within(thread).getByRole("list", { name: "Completed conversation" });
     expect(within(completed).getByText("call me later")).toBeInTheDocument();
     expect(within(thread).getByLabelText("What the patient says")).toBeDisabled();
@@ -130,10 +166,14 @@ describe("Chat", () => {
     // Saved like a call, and in Conversations.
     const conversations = await api.listConversations({ page: 1 } as never);
     expect(conversations.items[0]?.channel).toBe("chat");
+  });
 
-    // Select Another Patient closes the thread.
-    await user.click(within(done).getByRole("button", { name: "Select Another Patient" }));
-    expect(await screen.findByText("No thread open")).toBeInTheDocument();
+  it("opens only that patient's thread from a Worklist item, even for a campaign coordinator", async () => {
+    renderApp({ route: "/chat?campaign=c-1&member=c-1-m3&item=w-1", role: "campaign_coordinator" });
+    const thread = await screen.findByRole("region", { name: "Conversation" });
+    expect(await within(thread).findByRole("button", { name: /Start (a new |another )?conversation/ })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Patients" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Back to the Worklist item/ })).toBeInTheDocument();
   });
 
   it("hangs up on request and keeps the ended conversation visible", async () => {

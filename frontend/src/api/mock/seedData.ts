@@ -155,7 +155,6 @@ function buildPatients(): Patient[] {
       zipCode: ["10001", "10452", "11201"][number % 3] ?? "10001",
       preferredLanguage: "en", // English only
       contactPreference: number % 10 === 0 ? "mail" : "voice",
-      voiceConsent: number % 7 !== 0,
       inDiabetesProgram: true,
       // Same pattern as the backend's synthetic patients: none, morning, afternoon, evening.
       callingWindowStart: CALLING_WINDOWS[number % CALLING_WINDOWS.length]?.[0] ?? null,
@@ -194,14 +193,14 @@ function campaign(overrides: Partial<Campaign> & Pick<Campaign, "id" | "name" | 
   };
 }
 
-const EXCLUSION_REASONS = ["no_voice_consent", "contact_preference_mail", "existing_appointment"];
+const EXCLUSION_REASONS = ["contact_preference_mail", "existing_appointment", "contact_preference_sms"];
 
 /** 40 patients per campaign; every fifth one is excluded, cycling through the reasons. */
 function buildMembers(campaignId: string): CampaignMember[] {
   return Array.from({ length: 40 }, (_, index) => {
     const number = index + 1;
     const excluded = number % 5 === 0;
-    const reason = EXCLUSION_REASONS[(number / 5 - 1) % 3] ?? "no_voice_consent";
+    const reason = EXCLUSION_REASONS[(number / 5 - 1) % 3] ?? "contact_preference_mail";
     return {
       id: `${campaignId}-m${number}`,
       patientToken: patientToken(number),
@@ -254,6 +253,7 @@ function worklistItem(
     careGapCode: GAP_CODES[(number - 1) % GAP_CODES.length] ?? null,
     suggestedSlot: null,
     memberId: `c-1-m${number}`,
+    campaignId: "c-1",
     campaignName: "Overdue HbA1c Test Outreach",
     updatedAt: "2026-10-30T14:00:00.000Z",
     callbackAt: null,

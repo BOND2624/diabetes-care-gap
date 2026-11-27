@@ -31,14 +31,33 @@ def no_live_calls_left() -> Iterator[None]:
     live.use_engine_factory(None)
 
 
+def _reset_c_clock(windows_tz: str) -> None:
+    """Point the C library's local clock (what datetime.astimezone() reads) at `windows_tz`.
+
+    Linux and macOS have time.tzset(), which reads the TZ variable. Windows Python has no tzset,
+    so the C runtime's own _tzset is called, with TZ in its Windows form (e.g. "IST-5:30"); an
+    empty value goes back to the zone set in Windows."""
+    import ctypes
+
+    crt = ctypes.CDLL("ucrtbase")
+    crt._wputenv_s(ctypes.c_wchar_p("TZ"), ctypes.c_wchar_p(windows_tz))
+    crt._tzset()
+
+
 @pytest.fixture
 def server_in_india(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """The server's clock on India time (UTC+5:30), as on a laptop in India."""
-    monkeypatch.setenv("TZ", "Asia/Kolkata")
-    system_time.tzset()
+    monkeypatch.setenv("TZ", "Asia/Kolkata")  # the zone's name, as the app looks it up
+    if hasattr(system_time, "tzset"):
+        system_time.tzset()
+    else:
+        _reset_c_clock("IST-5:30")
     yield
     monkeypatch.undo()
-    system_time.tzset()
+    if hasattr(system_time, "tzset"):
+        system_time.tzset()
+    else:
+        _reset_c_clock("")
 
 
 def slot_at(db: Session, hour: int) -> str:

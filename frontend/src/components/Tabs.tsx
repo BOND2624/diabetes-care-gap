@@ -11,11 +11,13 @@ interface TabsProps {
   tabs: TabItem[];
   activeId: string;
   onChange: (id: string) => void;
+  /** Optional controls on the right of the tab bar, on the same line (e.g. Add Patients). */
+  actions?: ReactNode;
   /** The content of the active tab. */
   children: ReactNode;
 }
 
-export function Tabs({ label, tabs, activeId, onChange, children }: TabsProps) {
+export function Tabs({ label, tabs, activeId, onChange, actions, children }: TabsProps) {
   function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
     if (step === 0) return;
@@ -27,9 +29,8 @@ export function Tabs({ label, tabs, activeId, onChange, children }: TabsProps) {
     }
   }
 
-  return (
-    <div>
-      <div role="tablist" aria-label={label} className="tabs">
+  const tablist = (
+    <div role="tablist" aria-label={label} className="tabs">
         {tabs.map((tab, index) => (
           <button
             key={tab.id}
@@ -48,7 +49,19 @@ export function Tabs({ label, tabs, activeId, onChange, children }: TabsProps) {
             {tab.count !== undefined && <>{" "}<span className="tab-count">{tab.count}</span></>}
           </button>
         ))}
-      </div>
+    </div>
+  );
+
+  return (
+    <div>
+      {actions ? (
+        <div className="tabs-bar">
+          {tablist}
+          <div className="tabs-actions">{actions}</div>
+        </div>
+      ) : (
+        tablist
+      )}
       <div role="tabpanel" id={`panel-${activeId}`} aria-labelledby={`tab-${activeId}`}>
         {children}
       </div>

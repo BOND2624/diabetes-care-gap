@@ -76,6 +76,8 @@ describe("Campaigns screens", () => {
     setInput("End date", "2099-12-31");
     const list = screen.getByRole("region", { name: "Eligible patients" });
     await within(list).findByRole("table", { name: "Eligible patients" });
+    // Everyone starts ticked; untick them all to see that at least one is needed.
+    await user.click(within(list).getByRole("checkbox", { name: "Select All" }));
     await user.click(screen.getByRole("button", { name: "Create draft" }));
     expect(within(list).getByRole("alert")).toHaveTextContent(
       "Select at least one eligible patient before creating the campaign.",
@@ -111,10 +113,12 @@ describe("Campaigns screens", () => {
     expect(await screen.findByText(/Changing it changes who is called/)).toBeInTheDocument();
     expect(screen.getByLabelText("Care gap to close")).toHaveValue("KED");
     await user.selectOptions(screen.getByLabelText("Care gap to close"), "A1c");
-    // A new care gap starts with nothing ticked: choose who to call for it.
+    // A new care gap starts with everyone who can be called ticked; untick the ones not to call.
     const list = screen.getByRole("region", { name: "Eligible patients" });
     const boxes = await within(list).findAllByRole("checkbox", { name: /^Select MRN-/ });
-    expect(boxes.every((box) => !(box as HTMLInputElement).checked)).toBe(true);
+    const enabled = boxes.filter((box) => !(box as HTMLInputElement).disabled);
+    expect(enabled.every((box) => (box as HTMLInputElement).checked)).toBe(true);
+    await user.click(within(list).getByRole("checkbox", { name: "Select All" }));
     await user.click(within(list).getByRole("checkbox", { name: /^Select MRN-005/ }));
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
@@ -130,8 +134,7 @@ describe("Campaigns screens", () => {
     const enrolled = await within(list).findByRole("checkbox", { name: /^Select MRN-001/ });
     expect(enrolled).toBeDisabled();
     expect(enrolled.closest("tr")).toHaveTextContent("already in “Overdue HbA1c Test Outreach”");
-    // Select All ticks only the patients who can be called.
-    await user.click(within(list).getByRole("checkbox", { name: "Select All" }));
+    // Everyone starts ticked, but only the patients who can be called.
     const ticked = within(list)
       .getAllByRole("checkbox", { name: /^Select MRN-/ })
       .filter((box) => (box as HTMLInputElement).checked)
@@ -157,11 +160,15 @@ describe("Campaigns screens", () => {
     const table = await within(list).findByRole("table", { name: "Eligible patients" });
     const count = within(table).getAllByRole("row").length - 1;
     expect(count).toBeGreaterThan(1);
+    // Select All is ticked by default; the user unticks whoever should not be called.
+    expect(list).toHaveTextContent(`${count} of ${count} eligible patients selected.`);
+    expect(within(list).getByRole("checkbox", { name: "Select All" })).toBeChecked();
+    await user.click(within(list).getByRole("checkbox", { name: "Select All" }));
     expect(list).toHaveTextContent(`0 of ${count} eligible patients selected.`);
     await user.click(within(list).getByRole("checkbox", { name: "Select All" }));
     expect(list).toHaveTextContent(`${count} of ${count} eligible patients selected.`);
-    await user.click(within(list).getByRole("checkbox", { name: "Select All" }));
-    expect(list).toHaveTextContent(`0 of ${count} eligible patients selected.`);
+    await user.click(within(table).getAllByRole("checkbox", { name: /^Select MRN-/ })[0]!);
+    expect(list).toHaveTextContent(`${count - 1} of ${count} eligible patients selected.`);
 
     const someone = within(table).getAllByRole("row")[2]!.querySelectorAll("td")[1]!.textContent!; // the MRN
     await user.type(within(list).getByLabelText("Search patients"), someone);
@@ -184,7 +191,7 @@ describe("Campaigns screens", () => {
     setInput("Start date", "2099-12-01");
     setInput("End date", "2099-12-31");
     const list = screen.getByRole("region", { name: "Eligible patients" });
-    await user.click(await within(list).findByRole("checkbox", { name: "Select All" }));
+    expect(await within(list).findByRole("checkbox", { name: "Select All" })).toBeChecked(); // all ticked already
     await user.click(screen.getByRole("button", { name: "Start campaign" }));
 
     expect(await screen.findByRole("heading", { name: "Eye exams now" })).toBeInTheDocument();
@@ -265,12 +272,29 @@ describe("Campaigns screens", () => {
 
     await user.selectOptions(screen.getByLabelText("Care gap to close"), "A1c");
     const list = screen.getByRole("region", { name: "Eligible patients" });
-    await user.click(await within(list).findByRole("checkbox", { name: "Select All" }));
+    expect(await within(list).findByRole("checkbox", { name: "Select All" })).toBeChecked();
     await vi.waitFor(() =>
       expect(preview).toHaveTextContent("Running campaigns already need 5 of them, so 0 are left for this campaign."),
     );
-    await vi.waitFor(() => expect(preview).toHaveTextContent(/\d+ selected patients, 0 slots: about \d+ may not get a visit/));
+    await vi.waitFor(() => expect(preview).toHaveTextContent(/\d+ selected patients, 0 slots: no patient can be added/));
     expect(preview).toHaveTextContent("ask an Admin to add slots");
+
+    // Kidney screening: 5 slots for more patients than that, so only the first 5 are added.
+    await user.selectOptions(screen.getByLabelText("Care gap to close"), "KED");
+    await vi.waitFor(() =>
+      expect(preview).toHaveTextContent(/\d+ selected patients, 5 slots: only the first 5 will be added and the other \d+ will not/),
+    );
+  });
+
+  it("puts Add Patients on the right of the Eligible / Excluded tabs, not in the page header", async () => {
+    renderApp({ route: "/campaigns/c-1", role: "admin" });
+    const members = await screen.findByRole("region", { name: "Campaign members" });
+    const tabs = await within(members).findByRole("tablist", { name: "Members" });
+    const control = within(members).getByLabelText("Add patients");
+    expect(tabs.parentElement).toBe(control.closest(".tabs-actions")!.parentElement); // the same line
+    expect(within(control).getByRole("button", { name: /Add Patients|Change patients/ })).toBeInTheDocument();
+    const header = screen.getByRole("heading", { level: 1 }).closest("header") ?? document.body;
+    expect(header.querySelector(".header-actions .add-patients")).toBeNull();
   });
 
   it("keeps the daily call limit off the campaign page, as on the form and in Settings", async () => {
@@ -287,7 +311,8 @@ describe("Campaigns screens", () => {
     const tabs = await screen.findByRole("tablist", { name: "Members" });
     expect(within(tabs).getByRole("tab", { name: "Eligible 32" })).toBeInTheDocument();
     await user.click(within(tabs).getByRole("tab", { name: "Excluded 8" }));
-    expect(screen.getAllByText("No voice consent").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Prefers mail").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/voice consent/i)).not.toBeInTheDocument();
   });
 
 

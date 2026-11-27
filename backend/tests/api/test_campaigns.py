@@ -171,8 +171,8 @@ def test_the_form_previews_who_is_eligible_without_saving(
 ) -> None:
     called = add_patient(db, first_name="Called")
     add_gap(db, called, "Eye")
-    no_consent = add_patient(db, first_name="Quiet", voice_consent=False)
-    add_gap(db, no_consent, "Eye")
+    mail_only = add_patient(db, first_name="Letters", contact_preference=ContactPreference.MAIL)
+    add_gap(db, mail_only, "Eye")
     add_gap(db, add_patient(db), "A1c")  # another care gap: not listed
 
     rows = client.get(
@@ -180,7 +180,7 @@ def test_the_form_previews_who_is_eligible_without_saving(
     ).json()
     assert [(row["patient_id"], row["eligible"], row["exclusion_reason"]) for row in rows] == [
         (called.patient_id, True, None),
-        (no_consent.patient_id, False, "no_voice_consent"),
+        (mail_only.patient_id, False, "contact_preference_mail"),
     ]
     assert db.scalar(select(func.count()).select_from(CampaignMember)) == 0
 
@@ -370,11 +370,10 @@ def test_build_members_applies_each_exclusion_rule(
     client: TestClient, db: Session, coordinator_headers: dict[str, str]
 ) -> None:
     eligible = add_patient(db)
-    no_consent = add_patient(db, voice_consent=False)
     mail_only = add_patient(db, contact_preference=ContactPreference.MAIL)
     outside_program = add_patient(db, in_diabetes_program=False)
     other_gap = add_patient(db)
-    for patient in (eligible, no_consent, mail_only, outside_program):
+    for patient in (eligible, mail_only, outside_program):
         add_gap(db, patient, "Eye")
     add_gap(db, other_gap, "A1c")
 
@@ -382,7 +381,7 @@ def test_build_members_applies_each_exclusion_rule(
     counts = client.post(
         f"{API}/campaigns/{campaign_id}/build-members", headers=coordinator_headers
     ).json()
-    assert counts == {"eligible": 1, "excluded": 2}
+    assert counts == {"eligible": 1, "excluded": 1}
 
     members = client.get(
         f"{API}/campaigns/{campaign_id}/members", headers=coordinator_headers
@@ -390,7 +389,6 @@ def test_build_members_applies_each_exclusion_rule(
     reasons = {member["patient_id"]: member["member_status"] for member in members}
     assert reasons == {
         eligible.patient_id: "not_contacted",
-        no_consent.patient_id: "no_voice_consent",
         mail_only.patient_id: "contact_preference_mail",
     }
 

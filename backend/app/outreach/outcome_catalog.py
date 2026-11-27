@@ -33,9 +33,9 @@ OUTCOME_CODES: list[tuple[str, OutcomeCategory, str]] = [
     ("AI_FAILURE_ESCALATED", Category.OUTCOME, "AI failure escalated"),
     ("SYSTEM_FAILURE", Category.OUTCOME, "System failure"),
     ("NO_CAPACITY_CALLBACK", Category.OUTCOME, "No slots, scheduler callback"),
-    # The caller would not give a date of birth: nothing shared, no 24-hour lock (migration 0023).
+    # The caller would not give a date of birth: nothing shared, no 24-hour lock (migration 0024).
     ("IDENTITY_DECLINED", Category.OUTCOME, "Caller would not confirm identity"),
-    # Abusive language after one warning: a person decides whether to call again (migration 0023).
+    # Abusive language after one warning: a person decides whether to call again (migration 0024).
     ("ABUSIVE_CALL_ENDED", Category.OUTCOME, "Call ended after abusive language"),
     ("ESCALATE_EMERGENCY", Category.ESCALATION, "Emergency"),
     ("ESCALATE_CRISIS", Category.ESCALATION, "Mental health crisis"),

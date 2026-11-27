@@ -216,7 +216,6 @@ def _planned_calls(
             Campaign.status == CampaignStatus.RUNNING,
             CampaignMember.eligibility_status == EligibilityStatus.ELIGIBLE,
             CampaignMember.workflow_status == WorkflowStatus.OPEN,
-            Patient.voice_consent,
         )
         .order_by(Patient.patient_id)
     ).all()

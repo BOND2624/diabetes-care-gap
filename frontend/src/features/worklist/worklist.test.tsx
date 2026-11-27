@@ -152,16 +152,43 @@ describe("Worklist", () => {
 
     const card = await screen.findByRole("article", { name: /Clinical question for a nurse for MRN-003/ });
     await user.click(within(card).getByRole("button", { name: "Book appointment" }));
-    const form = await within(card).findByRole("form", { name: "Book an appointment for MRN-003" });
-    await user.selectOptions(within(form).getByLabelText("Care gap"), "g-3");
+    const form = await within(card).findByRole("region", { name: "Book an appointment for MRN-003" });
+    // Only a date and a time: the care gap comes from the campaign, and there is no visit type.
+    expect(await within(form).findByLabelText("Date")).toBeInTheDocument();
+    expect(within(form).queryByLabelText("Care gap")).not.toBeInTheDocument();
+    expect(within(form).queryByLabelText("Visit type")).not.toBeInTheDocument();
+    expect(form).toHaveTextContent("the campaign's care gap");
+
     const time = within(form).getByLabelText("Time");
-    const offered = await within(time).findAllByRole("option", { name: /2026/ });
-    expect(within(time).getAllByRole("option")).toHaveLength(offered.length + 1); // + "Choose…"
+    expect(time).toBeDisabled(); // the date comes first
+    const date = within(form).getByLabelText("Date");
+    const [firstDay] = within(date).getAllByRole("option", { name: /^\w{3}, \w{3} \d{1,2}, \d{4}$/ }); // day and date only
+    await user.selectOptions(date, firstDay!);
+    expect(time).toBeEnabled();
+    const offered = within(time).getAllByRole("option", { name: /\d:\d\d (AM|PM)/ });
+    expect(offered.length).toBeGreaterThan(0);
     expect(time).not.toHaveTextContent(/Northside|Dr\. Chen/); // no clinic name
-    await user.selectOptions(time, "s-2");
+    await user.selectOptions(time, offered[0]!);
     await user.click(within(form).getByRole("button", { name: "Book appointment" }));
 
     expect(await screen.findByText(/Appointment booked. Confirmation CONF-/)).toBeInTheDocument();
+  });
+
+  it("Start Chat, next to Book appointment, opens the Chat page on behalf of the item and starts there", async () => {
+    const user = userEvent.setup();
+    renderApp({ route: "/worklist", role: "staff_coordinator" });
+    const card = await screen.findByRole("article", { name: /Clinical question for a nurse for MRN-003/ });
+    const actions = within(card).getAllByRole("button").concat(within(card).getAllByRole("link"));
+    expect(actions.some((el) => el.textContent === "Book appointment")).toBe(true);
+    await user.click(within(card).getByRole("link", { name: /Start Chat/ }));
+
+    // The Chat page, with one line saying whose behalf the chat is on.
+    expect(await screen.findByRole("heading", { name: "Chat", level: 1 })).toBeInTheDocument();
+    expect(await screen.findByRole("note")).toHaveTextContent(/Chat on behalf of Worklist item WL-.+ · /);
+    // The conversation has started by itself: the agent speaks first.
+    const live = await screen.findByRole("list", { name: "Live conversation" });
+    await vi.waitFor(() => expect(within(live).getAllByText("Agent").length).toBeGreaterThan(0));
+    expect(screen.getByLabelText("What the patient says")).toBeEnabled();
   });
 
   it("shows the campaign coordinator the worklist without any actions", async () => {

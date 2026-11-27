@@ -3,8 +3,8 @@
   IDENTITY_DECLINED    the caller would not give a date of birth (not a failed check: no lock)
   ABUSIVE_CALL_ENDED   the call ended after abusive language; a person decides on any further call
 
-Revision ID: 0023
-Revises: 0022
+Revision ID: 0024
+Revises: 0023
 """
 
 from collections.abc import Sequence
@@ -14,8 +14,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision: str = "0023"
-down_revision: str | None = "0022"
+revision: str = "0024"
+down_revision: str | None = "0023"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

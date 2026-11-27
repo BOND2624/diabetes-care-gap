@@ -66,10 +66,10 @@ DROPPED_SUMMARY = "The conversation was interrupted (the server restarted) befor
 BLOCK_MESSAGES = {
     "campaign_not_running": "The campaign is not running.",
     "not_eligible": "This patient is excluded from the campaign.",
-    "no_voice_consent": "The patient has no voice consent (or asked not to be contacted).",
     "workflow_closed": "This patient is finished in this campaign (said no, or the care is done).",
     "waiting_on_worklist": "A worklist item for this patient is still open; a person handles "
-    "the patient first. Resolve it (with 'resume calls') to talk again.",
+    "the patient first. Use Start Chat on that Worklist item to continue the conversation, or "
+    "resolve it (with 'Call this patient again') to talk again.",
     "paused": "The patient is paused in this campaign (e.g. a visit is booked).",
     "no_open_care_gap": "The patient has no open care gap this campaign is about.",
 }
@@ -138,25 +138,27 @@ def open_items(db: Session, campaign_member_id: str) -> list[WorklistItem]:
     )
 
 
-def block_reason(db: Session, campaign: Campaign, member: CampaignMember) -> str | None:
+def block_reason(
+    db: Session, campaign: Campaign, member: CampaignMember, handover: bool = False
+) -> str | None:
     """Rules that stop a conversation outright: the same ones that stop the agent's calls.
 
     Timing rules (calling window, daily limit, retry spacing, attempts) do not block a chat, as
     for any manual call; `timing_notes` reports them instead.
+
+    `handover`: opened from the patient's open Worklist item (Open Chat) by the person handling
+    it. The open item no longer holds the conversation back: that person is the one continuing.
     """
     if campaign.status is not CampaignStatus.RUNNING:
         return "campaign_not_running"
     if member.eligibility_status is not EligibilityStatus.ELIGIBLE:
         return "not_eligible"
-    patient = db.get(Patient, member.patient_id)
-    if patient is None or not patient.voice_consent:
-        return "no_voice_consent"
     if member.workflow_status is WorkflowStatus.CLOSED:
         return "workflow_closed"
     if member.workflow_status is WorkflowStatus.PAUSED:
         items = open_items(db, member.campaign_member_id)
         callbacks = [i for i in items if i.item_type is WorklistItemType.CALLBACK]
-        if not (callbacks and len(callbacks) == len(items)):
+        if not (callbacks and len(callbacks) == len(items)) and not (handover and items):
             return "waiting_on_worklist" if items else "paused"
     if _target_gap(db, campaign.campaign_id, member.patient_id) is None:
         return "no_open_care_gap"
@@ -184,20 +186,28 @@ def load_member(db: Session, campaign_member_id: str) -> tuple[CampaignMember, C
 
 
 def start(
-    db: Session, actor_id: str | None, campaign_member_id: str, channel: str = "chat"
+    db: Session,
+    actor_id: str | None,
+    campaign_member_id: str,
+    channel: str = "chat",
+    handover: bool = False,
 ) -> tuple[str, Exchange, bool]:
     """Starts a conversation with this campaign member, or continues the one in progress.
-    Returns (conversation id, what the agent said, whether it is a new conversation)."""
+    Returns (conversation id, what the agent said, whether it is a new conversation).
+
+    `handover` (Open Chat from a Worklist item): the open item does not block the conversation,
+    and it stays open: the person handling it resolves it when the matter is done."""
     with _registry:
         existing = live_call_for_member(campaign_member_id)
     if existing is not None:
         return existing.context.conversation_id, Exchange(), False
     close_orphans(db, campaign_member_id)
     member, campaign, patient = load_member(db, campaign_member_id)
-    reason = block_reason(db, campaign, member)
+    reason = block_reason(db, campaign, member, handover)
     if reason is not None:
         raise ApiError(409, reason, BLOCK_MESSAGES[reason])
-    _take_due_callback(db, actor_id, member)
+    if not handover:
+        _take_due_callback(db, actor_id, member)
     gap = _target_gap(db, campaign.campaign_id, member.patient_id)
     assert gap is not None  # checked by block_reason
     prior = db.scalar(

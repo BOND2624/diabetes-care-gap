@@ -23,7 +23,15 @@ INTENT_PHRASES = (
     ("wrong_person", ("wrong number", "no one by that name")),
     ("third_party", ("not here", "not home", "isn't here")),
     ("already_done", ("already had", "already done", "had it done")),
-    ("later", ("later", "not now", "busy", "bad time")),
+    # Not now / does not want to talk: checked before "no", so "no, I can't talk now" is a callback.
+    (
+        "later",
+        (
+            "later", "not now", "busy", "bad time", "not a good time", "another time",
+            "call me back", "call back", "can't talk", "cannot talk", "can not talk",
+            "don't want to talk", "do not want to talk", "dont want to talk", "not talk now",
+        ),
+    ),
     ("no", ("no", "not interested", "nope")),
     ("yes", ("yes", "yeah", "yep", "yup", "sure", "okay", "correct", "that's right")),
 )

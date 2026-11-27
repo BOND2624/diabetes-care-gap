@@ -5,7 +5,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.database import stamp
-from app.outreach.models import CallOutcome, Patient, WorklistItem
+from app.outreach.enums import WorkflowStatus
+from app.outreach.models import CallOutcome, CampaignMember, Patient, WorklistItem
 from tests.conftest import API, add_gap, add_member, add_patient, create_campaign_via_api
 
 Headers = dict[str, str]
@@ -259,7 +260,7 @@ def test_close_updates_attempt_and_member(
     assert history["items"][0]["primary_outcome_code"] == "DECLINED"
 
 
-def test_do_not_call_outcome_withdraws_consent(
+def test_do_not_call_outcome_closes_the_patient_in_their_campaigns(
     client: TestClient, db: Session, attempt: dict[str, str], admin_headers: Headers
 ) -> None:
     post_outcomes(
@@ -268,9 +269,12 @@ def test_do_not_call_outcome_withdraws_consent(
         attempt["attempt_id"],
         [{"outcome_code": "DNC", "is_primary": True}],
     )
-    patient = db.get(Patient, attempt["patient_id"])
-    assert patient is not None
-    assert patient.voice_consent is False
+    db.expire_all()
+    memberships = db.scalars(
+        select(CampaignMember).where(CampaignMember.patient_id == attempt["patient_id"])
+    ).all()
+    assert memberships
+    assert all(row.workflow_status is WorkflowStatus.CLOSED for row in memberships)
 
 
 def test_stamp_sets_audit_columns(db: Session, attempt: dict[str, str]) -> None:

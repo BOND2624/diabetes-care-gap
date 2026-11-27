@@ -65,7 +65,8 @@ export function AppRoutes() {
           <Route element={<RequireCapability capability="viewAppointments" />}>
             <Route path="/appointments" element={<AppointmentsPage />} />
           </Route>
-          <Route element={<RequireCapability capability="runCampaigns" />}>
+          {/* Worklist workers open one patient's thread from their item (Open Chat). */}
+          <Route element={<RequireCapability capability={["runCampaigns", "workWorklist"]} />}>
             <Route path="/chat" element={<ChatPage />} />
             {/* The Patient call page became Chat (persistent threads, saved message by message). */}
             <Route path="/patient-call" element={<Navigate to="/chat" replace />} />

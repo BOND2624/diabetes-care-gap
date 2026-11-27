@@ -41,7 +41,6 @@ def _present(patient: Patient, principal: Principal) -> PatientOut:
         zip_code=patient.zip_code,
         preferred_language=patient.preferred_language,
         contact_preference=patient.contact_preference,
-        voice_consent=patient.voice_consent,
         in_diabetes_program=patient.in_diabetes_program,
         calling_window_start=patient.calling_window_start,
         calling_window_end=patient.calling_window_end,

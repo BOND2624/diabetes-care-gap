@@ -35,9 +35,9 @@ def test_patient_list_filters_by_language(
 
 def test_import_csv_adds_patients(client: TestClient, coordinator_headers: dict[str, str]) -> None:
     content = (
-        "first_name,phone_number,date_of_birth,zip_code,voice_consent\n"
-        "Sam,+15550000001,1970-01-02,10001,true\n"
-        "Dana,+15550000002,1971-03-04,10002,false\n"
+        "first_name,phone_number,date_of_birth,zip_code\n"
+        "Sam,+15550000001,1970-01-02,10001\n"
+        "Dana,+15550000002,1971-03-04,10002\n"
     )
     response = client.post(
         f"{API}/patients/import",
@@ -82,7 +82,6 @@ def test_create_patient_generates_id_and_it_can_be_read_back(
             "phone_number": "+15550009999",
             "date_of_birth": "1965-02-03",
             "zip_code": "10002",
-            "voice_consent": True,
         },
         headers=coordinator_headers,
     )

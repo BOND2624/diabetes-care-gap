@@ -272,8 +272,10 @@ _SCHEDULING_TOOLS = {"find_appointment_slots", "book_appointment"}
 _GUARD = SafetyGuard()
 
 # Tools that are safe to use before identity is verified (they reveal no health information).
+# request_callback too: a patient who doesn't want to talk now is offered a callback without
+# being asked for the date of birth (its answer says nothing about the care item).
 _ALLOWED_BEFORE_VERIFICATION = {"verify_identity", "report_unable_to_reach", "record_refusal",
-                                "escalate_to_human", "end_call"}
+                                "escalate_to_human", "end_call", "request_callback"}
 
 
 class CallToolkit:
