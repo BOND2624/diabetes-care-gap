@@ -564,7 +564,8 @@ class RealtimeAgentSession:
 _NARRATION = re.compile(
     r"^(?:(?:sure|nice|okay|ok|alright|all right|right|great|so|now|thanks|thank you|got it)[,!.]?\s+)?"
     r"(?:i'?m (?:just )?going to|i'?ll (?:just |now |quickly )?(?:try|retry|verify|check|confirm|look|get|pull|note|"
-    r"record|save|follow|bring|grab|find|walk you|run|process|continue|proceed|move|go ahead|take care|see)|"
+    r"record|save|follow|bring|grab|find|walk you|run|process|continue|proceed|move|go ahead|take care|see|"
+    r"(?:take|use) (?:that|the|this|your|those) (?:date|details|information|answer|answers))|"
     r"let me (?:just |now |quickly )?(?:check|verify|confirm|look|see|note|record|pull|take care|get|try|retry|find|"
     r"bring|grab|run|quickly)|one moment|bear with me|give me (?:a|one) (?:moment|second|sec))\b",
     re.IGNORECASE,
@@ -574,7 +575,7 @@ _NARRATION = re.compile(
 _META = re.compile(
     r"\b(?:our|the|my|this) (?:flow|process|protocol|procedure|script|playbook|instructions|system prompt)\b|"
     r"\b(?:privacy|verification|identity|next|this|booking) step\b|\bfollow (?:our|the|my)\b|"
-    r"\bbefore we proceed\b|\bas you said and then\b",
+    r"\bbefore we proceed\b|\bas you said and then\b|\bcontinue (?:with|to|on to) what'?s next\b",
     re.IGNORECASE,
 )
 # A sentence that is only an acknowledgement ("Okay.", "Okay, thanks for that.", "Got it!").
