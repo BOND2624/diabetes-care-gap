@@ -54,7 +54,6 @@ export function toLocalInputValue(iso: string): string {
 /** Excluded-member reasons and other codes such as contact_preference_mail, for people to read. */
 export function reasonLabel(code: string): string {
   const known: Record<string, string> = {
-    no_voice_consent: "No voice consent",
     not_in_program: "Not in the diabetes program",
     contact_preference_mail: "Prefers mail",
     contact_preference_sms: "Prefers text messages",
@@ -63,6 +62,7 @@ export function reasonLabel(code: string): string {
     already_member: "Already in this campaign",
     removed_by_admin: "Removed by the Admin",
     no_open_care_gap: "No open care gap of this kind",
+    no_free_slot: "No free appointment slot left",
   };
   return known[code] ?? humanize(code);
 }

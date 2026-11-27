@@ -17,7 +17,6 @@ class PatientOut(BaseModel):
     zip_code: str
     preferred_language: str
     contact_preference: ContactPreference
-    voice_consent: bool
     in_diabetes_program: bool
     # The patient's preferred calling hours; both null when they have no preference.
     calling_window_start: time | None = None
@@ -33,7 +32,6 @@ class PatientCreate(BaseModel):
     zip_code: str
     preferred_language: str = "en"
     contact_preference: ContactPreference = ContactPreference.VOICE
-    voice_consent: bool = False
     in_diabetes_program: bool = True
     calling_window_start: time | None = None
     calling_window_end: time | None = None

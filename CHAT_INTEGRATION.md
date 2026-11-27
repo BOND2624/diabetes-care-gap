@@ -20,7 +20,7 @@ as a call, and is saved as it happens.
 
 | Folder 2 | Folder 1 (source of truth) | Mapping |
 |---|---|---|
-| `patients.patient_token`, `consent_status`, `prior_outreach_attempts` | `patients.patient_id` (MRN), `voice_consent`; attempts counted from `outreach_attempts` | Folder 2's `Patient` object is built from the Folder 1 row when a conversation starts. An opt-out (`DNC`) sets `voice_consent = false` |
+| `patients.patient_token`, `consent_status`, `prior_outreach_attempts` | `patients.patient_id` (MRN); attempts counted from `outreach_attempts` | Folder 2's `Patient` object is built from the Folder 1 row when a conversation starts. An opt-out (`DNC`) closes the patient in their campaigns |
 | `CareGap` enum | `care_gap_types` codes | `A1c→hba1c_test`, `Eye→retinal_exam`, `KED→kidney_screening`, `PCP→primary_care_follow_up` |
 | `appointment_slots.booked_by_*`, `existing_appointments` | `appointment_slots.slot_status` plus `appointments` | `AppointmentBook` implements the agent's scheduler interface by calling `app.outreach.appointments.book` / `change_status`: same rules (right clinic for the care gap, campaign dates, never in the past, one appointment per care gap) |
 | One `call_outcomes` row plus 8 child tables | `outreach_attempts` → `conversations` → `conversation_turns` → coded `call_outcomes` → `worklist_items` | Transcript lines become paired turns. Barriers become `BARRIER_*`. Escalations become `ESCALATE_*`, which opens or extends the worklist item. The disposition becomes one headline code (e.g. `escalated` + clinical question → `CLINICAL_ESCALATED`). Questionnaire answers and safety interventions go into the conversation summary |
@@ -117,7 +117,7 @@ Test the full flow:
    "yes". **Appointments** shows the visit; the care gap becomes appointment pending.
 7. Callback: say "I'm busy, call me tomorrow at 5 pm". A callback lands in the agent calendar.
    Starting a new conversation with that patient counts as the callback and resolves it.
-8. Opt-out: say "stop calling me". Voice consent is withdrawn and the thread is closed to chat.
+8. Opt-out: say "stop calling me". The patient is closed in their campaigns and the thread is closed to chat.
 
 Checks run for this change:
 

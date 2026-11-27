@@ -1,6 +1,6 @@
 """Every structured outcome the agent can reach, end to end through the Chat API, checked in the
 database: the headline outcome, the findings (barriers and escalations), the worklist, the
-patient's campaign status, consent, care gap, appointment and slot.
+patient's campaign status, care gap, appointment and slot.
 
 The realtime agent runs with a scripted stand-in for the language model (it calls the same tools
 the real model would); the safety layer and the code that saves the call are the real ones.
@@ -32,7 +32,6 @@ from app.outreach.models import (
     CampaignMember,
     Conversation,
     ConversationTurn,
-    Patient,
     PatientCareGap,
     WorklistItem,
 )
@@ -60,7 +59,6 @@ class Saved:
     findings: dict[str, str | None]  # code -> the patient's words / note
     gap_linked: set[str]  # codes saved against the care gap
     workflow: WorkflowStatus
-    consent: bool
     gap: CareGapStatus
     worklist: list[tuple[WorklistItemType, str, bool]]  # type, reason, has a callback time
     appointments: list[Appointment]
@@ -111,7 +109,6 @@ def saved(db: Session, running: dict[str, object], conversation_id: str, reply: 
         findings={o.outcome_code: o.stated_summary for o in outcomes if not o.is_primary},
         gap_linked={o.outcome_code for o in outcomes if o.care_gap_id is not None},
         workflow=member.workflow_status,
-        consent=db.get(Patient, running["patient"].patient_id).voice_consent,
         gap=db.get(PatientCareGap, running["gap"].care_gap_id).status,
         worklist=[(i.item_type, i.reason, i.callback_at is not None) for i in items],
         appointments=list(db.scalars(select(Appointment))),
@@ -266,7 +263,7 @@ def test_a_bare_later_never_counts_as_a_chosen_time_whatever_the_hour(
 
 
 # --------------------------------------------------------------------------------- refusal
-def test_refusal_closes_the_outreach_but_keeps_consent(
+def test_refusal_closes_the_outreach(
     client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
 ) -> None:
     words = "no thanks, I'm not interested"
@@ -282,10 +279,10 @@ def test_refusal_closes_the_outreach_but_keeps_consent(
         [*VERIFIED, words],
     )
     assert (result.status, result.headline) == (OutcomeStatus.REFUSED, "DECLINED")
-    assert result.workflow is WorkflowStatus.CLOSED and result.consent is True
+    assert result.workflow is WorkflowStatus.CLOSED
 
 
-def test_opt_out_withdraws_consent_on_every_channel(
+def test_opt_out_is_recorded_as_do_not_call_and_closes_the_patient(
     client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
 ) -> None:
     result = chat(
@@ -300,7 +297,7 @@ def test_opt_out_withdraws_consent_on_every_channel(
         [*VERIFIED, "stop calling me"],
     )
     assert (result.status, result.headline) == (OutcomeStatus.REFUSED, "DNC")
-    assert result.workflow is WorkflowStatus.CLOSED and result.consent is False
+    assert result.workflow is WorkflowStatus.CLOSED
 
 
 # ----------------------------------------------------------------------------- unreachable

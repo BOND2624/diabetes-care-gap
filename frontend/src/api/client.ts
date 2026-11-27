@@ -128,13 +128,15 @@ export interface ApiClient {
   /** Chat: the campaign's patients, each with their thread's state. */
   listChatThreads(campaignId: string): Promise<ChatThreadRow[]>;
   /** Chat: one patient's thread (conversations, worklist, appointments, care gaps). */
-  getChatThread(memberId: string): Promise<ChatThread>;
+  /** `worklistItemId` (on all four chat calls): opened from that open Worklist item (Open
+   * Chat), so the item does not block the conversation and stays open for the person. */
+  getChatThread(memberId: string, worklistItemId?: string): Promise<ChatThread>;
   /** Chat: start a conversation (the agent speaks first), or continue the one in progress. */
-  startChat(memberId: string): Promise<ChatReply>;
+  startChat(memberId: string, worklistItemId?: string): Promise<ChatReply>;
   /** Chat: what the patient says; resolves with the agent's reply once it is saved. */
-  sendChatMessage(conversationId: string, text: string): Promise<ChatReply>;
+  sendChatMessage(conversationId: string, text: string, worklistItemId?: string): Promise<ChatReply>;
   /** Chat: the patient hangs up; the conversation is saved like the end of a call. */
-  endChat(conversationId: string): Promise<ChatReply>;
+  endChat(conversationId: string, worklistItemId?: string): Promise<ChatReply>;
   /** The voice agent's calling calendar for the week containing `weekStart` (Mon–Fri). */
   getAgentCalendar(weekStart: string): Promise<AgentCalendar>;
   /** When the agent's outreach calls and callbacks happen, with their type and status. */

@@ -107,7 +107,6 @@ class ChatPatientOut(BaseModel):
     date_of_birth: date  # shown so the person playing the patient can pass the identity check
     zip_code: str
     preferred_language: str
-    voice_consent: bool
     calling_window_start: time | None
     calling_window_end: time | None
 

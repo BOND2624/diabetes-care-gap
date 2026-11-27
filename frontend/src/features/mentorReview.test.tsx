@@ -129,7 +129,7 @@ describe("Names, MRNs and hospitals on the screens", () => {
   });
 });
 
-describe("Patient screens without contact preference or voice consent", () => {
+describe("Patient screens without contact preference or voice consent (removed)", () => {
   it("shows neither on the list nor on the record, and uses short MRNs", async () => {
     renderApp({ route: "/patients", role: "admin" });
     const table = await screen.findByRole("table", { name: "Patients" });

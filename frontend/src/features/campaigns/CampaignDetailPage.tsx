@@ -1,4 +1,4 @@
-import { useCallback, useState, type FormEvent } from "react";
+import { useCallback, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { useApi } from "../../api/ApiContext";
 import type {
@@ -6,6 +6,7 @@ import type {
   Campaign,
   CampaignCapacity,
   CampaignMember,
+  CampaignSaved,
   EligiblePatient,
   RejectedPatient,
   ServiceCapacity,
@@ -73,12 +74,48 @@ function CampaignView({
 }) {
   const gapLabel = useCareGapLabels();
   const location = useLocation();
-  const rejected = (location.state as { rejected?: RejectedPatient[] } | null)?.rejected ?? [];
+  // Patients the server did not take: from creating or editing the campaign (passed along by
+  // the form), or from the Admin's last Change patients.
+  const [changeRejected, setChangeRejected] = useState<RejectedPatient[] | null>(null);
+  const rejected =
+    changeRejected ?? (location.state as { rejected?: RejectedPatient[] } | null)?.rejected ?? [];
   const selectedCount = members.filter((member) => member.status === "eligible").length;
   const decision = useDraftDecision(campaign, selectedCount, onChanged);
   const [adding, setAdding] = useState(false);
   // Before the campaign calls anyone the Admin changes its list; afterwards adds or removes.
   const reviewing = AWAITING_DECISION.has(campaign.status);
+
+  /** The panel opens in the Members section: bring it into view (the alert above is far up). */
+  function openAdding() {
+    setAdding(true);
+    requestAnimationFrame(() =>
+      document.getElementById(MEMBERS_SECTION_ID)?.scrollIntoView?.({ behavior: "smooth", block: "start" }),
+    );
+  }
+
+  const addPanel =
+    adding && reviewing ? (
+      <SelectionPanel
+        campaign={campaign}
+        onClose={() => setAdding(false)}
+        onSaved={(saved) => {
+          setAdding(false);
+          setChangeRejected(saved.rejected);
+          onChanged();
+        }}
+      />
+    ) : adding && !reviewing && capacity.status === "success" ? (
+      <AddPatientsPanel
+        campaign={campaign}
+        remainingCapacity={capacity.data.remainingCapacity}
+        onClose={() => setAdding(false)}
+        onAdded={() => {
+          setAdding(false);
+          onChanged();
+        }}
+      />
+    ) : null;
+
   return (
     <>
       <PageHeader
@@ -88,14 +125,6 @@ function CampaignView({
           <div className="header-actions">
             <StatusBadge value={campaign.status} />
             {decision.buttons}
-            <AddPatientsControl
-              campaign={campaign}
-              selectedCount={selectedCount}
-              capacity={capacity}
-              reviewing={reviewing}
-              open={adding}
-              onOpen={() => setAdding(true)}
-            />
           </div>
         }
       />
@@ -104,36 +133,9 @@ function CampaignView({
         capacity={capacity}
         reviewing={reviewing}
         adding={adding}
-        onAdd={() => setAdding(true)}
+        onAdd={openAdding}
       />
-      {rejected.length > 0 && (
-        <Banner variant="warning">
-          {rejected.length} selected {rejected.length === 1 ? "patient was" : "patients were"} not added after the
-          server's check:{" "}
-          {rejected.map((row) => `${row.patientToken} (${reasonLabel(row.reason)})`).join(", ")}.
-        </Banner>
-      )}
-      {adding && reviewing && (
-        <SelectionPanel
-          campaign={campaign}
-          onClose={() => setAdding(false)}
-          onSaved={() => {
-            setAdding(false);
-            onChanged();
-          }}
-        />
-      )}
-      {adding && !reviewing && capacity.status === "success" && (
-        <AddPatientsPanel
-          campaign={campaign}
-          remainingCapacity={capacity.data.remainingCapacity}
-          onClose={() => setAdding(false)}
-          onAdded={() => {
-            setAdding(false);
-            onChanged();
-          }}
-        />
-      )}
+      <RejectedPatientsAlert rejected={rejected} selectedCount={selectedCount} />
       {campaign.sendBackReason && (
         <Banner variant="warning">
           Rejected by an Admin: {campaign.sendBackReason} Edit the draft; an Admin then approves it.
@@ -183,7 +185,52 @@ function CampaignView({
             : null
         }
         onChanged={onChanged}
+        actions={
+          <AddPatientsControl
+            campaign={campaign}
+            selectedCount={selectedCount}
+            capacity={capacity}
+            reviewing={reviewing}
+            open={adding}
+            onOpen={openAdding}
+          />
+        }
+        panel={addPanel}
       />
+    </>
+  );
+}
+
+const MEMBERS_SECTION_ID = "campaign-members";
+
+/**
+ * After saving the list: who the server did not take. Patients who did not fit because the
+ * free appointment slots ran out get their own alert (the first ones in the list were taken).
+ */
+function RejectedPatientsAlert({ rejected, selectedCount }: { rejected: RejectedPatient[]; selectedCount: number }) {
+  const noSlot = rejected.filter((row) => row.reason === "no_free_slot");
+  const other = rejected.filter((row) => row.reason !== "no_free_slot");
+  const tokens = (rows: RejectedPatient[]) => rows.map((row) => row.patientToken).join(", ");
+  return (
+    <>
+      {noSlot.length > 0 && (
+        <Banner variant="warning">
+          <strong>
+            Not enough free appointment slots: {noSlot.length} selected{" "}
+            {noSlot.length === 1 ? "patient was" : "patients were"} not added.
+          </strong>{" "}
+          There {selectedCount === 1 ? "was" : "were"} only enough slots for {selectedCount}{" "}
+          {selectedCount === 1 ? "patient" : "patients"}, so the first {selectedCount} in the list{" "}
+          {selectedCount === 1 ? "was" : "were"} added. Not added: {tokens(noSlot)}. An Admin can add slots and then add
+          them with Add Patients.
+        </Banner>
+      )}
+      {other.length > 0 && (
+        <Banner variant="warning">
+          {other.length} selected {other.length === 1 ? "patient was" : "patients were"} not added after the server's
+          check: {other.map((row) => `${row.patientToken} (${reasonLabel(row.reason)})`).join(", ")}.
+        </Banner>
+      )}
     </>
   );
 }
@@ -312,7 +359,7 @@ function SelectionPanel({
 }: {
   campaign: Campaign;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (saved: CampaignSaved) => void;
 }) {
   const api = useApi();
   const load = useCallback(() => api.listCampaignCandidates(campaign.id), [api, campaign.id]);
@@ -330,7 +377,8 @@ function SelectionPanel({
 
   async function save(rows: EligiblePatient[]) {
     const chosen = rows.filter(ticked).map((row) => row.patientToken);
-    if (await run(() => api.setCampaignSelection(campaign.id, chosen))) onSaved();
+    const saved = await run(() => api.setCampaignSelection(campaign.id, chosen));
+    if (saved) onSaved(saved);
   }
 
   return (
@@ -816,6 +864,8 @@ function MembersSection({
   campaign,
   schedule,
   onChanged,
+  actions,
+  panel,
 }: {
   members: CampaignMember[];
   campaign: Campaign;
@@ -825,6 +875,10 @@ function MembersSection({
    */
   schedule: { over: boolean; withSlot: ReadonlySet<string>; withoutSlot: ReadonlySet<string> } | null;
   onChanged: () => void;
+  /** Add Patients (or Change patients): on the right of the Eligible / Excluded tabs. */
+  actions?: ReactNode;
+  /** The Add Patients or Change patients panel, when open: just under the tabs. */
+  panel?: ReactNode;
 }) {
   const api = useApi();
   const user = useCurrentUser();
@@ -852,7 +906,7 @@ function MembersSection({
   }
 
   return (
-    <section aria-label="Campaign members">
+    <section aria-label="Campaign members" id={MEMBERS_SECTION_ID}>
       <h2>Members</h2>
       {error && <Banner variant="error">{error}</Banner>}
       <Tabs
@@ -863,7 +917,9 @@ function MembersSection({
           { id: "eligible", label: "Eligible", count: eligible.length },
           { id: "excluded", label: "Excluded", count: excluded.length },
         ]}
+        actions={actions}
       >
+        {panel}
         {shown.length === 0 ? (
           <p className="muted">
             {members.length === 0 ? "No member list yet. Build it from the actions above." : "Nobody in this group."}

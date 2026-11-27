@@ -193,7 +193,6 @@ interface WirePatient {
   zip_code: string;
   preferred_language: string;
   contact_preference: Patient["contactPreference"];
-  voice_consent: boolean;
   in_diabetes_program: boolean;
   calling_window_start?: string | null; // HH:MM:SS
   calling_window_end?: string | null;
@@ -277,6 +276,7 @@ interface WireWorklistItem {
   patient_id: string | null;
   patient_name: string | null;
   hospital: string | null;
+  campaign_id?: string | null;
   campaign_name: string | null;
   care_gap_code: string | null;
   suggested_slot_id: string | null;
@@ -519,7 +519,6 @@ function toPatient(wire: WirePatient): Patient {
     zipCode: wire.zip_code,
     preferredLanguage: wire.preferred_language,
     contactPreference: wire.contact_preference,
-    voiceConsent: wire.voice_consent,
     inDiabetesProgram: wire.in_diabetes_program,
     callingWindowStart: wire.calling_window_start ? hhmm(wire.calling_window_start) : null,
     callingWindowEnd: wire.calling_window_end ? hhmm(wire.calling_window_end) : null,
@@ -605,7 +604,6 @@ interface WireChatThread {
     date_of_birth: string;
     zip_code: string;
     preferred_language: string;
-    voice_consent: boolean;
     calling_window_start: string | null;
     calling_window_end: string | null;
   };
@@ -706,7 +704,6 @@ function toChatThread(wire: WireChatThread): ChatThread {
       dateOfBirth: wire.patient.date_of_birth,
       zipCode: wire.patient.zip_code,
       preferredLanguage: wire.patient.preferred_language,
-      voiceConsent: wire.patient.voice_consent,
       callingWindowStart: wire.patient.calling_window_start,
       callingWindowEnd: wire.patient.calling_window_end,
     },
@@ -816,6 +813,7 @@ function toWorklistItem(wire: WireWorklistItem): WorklistItem {
     patientToken: wire.patient_id ?? "",
     patientName: wire.patient_name ?? "",
     hospital: wire.hospital ?? "",
+    campaignId: wire.campaign_id ?? undefined,
     campaignName: wire.campaign_name ?? "",
     reason: wire.reason,
     updatedAt: wire.updated_at,
@@ -1110,16 +1108,35 @@ export function createHttpApi(): ApiClient {
       (await request<WireChatThreadRow[]>("GET", `/chat/threads${toQuery({ campaign_id: campaignId })}`)).map(
         toChatThreadRow,
       ),
-    getChatThread: async (memberId) =>
-      toChatThread(await request<WireChatThread>("GET", `/chat/threads/${id(memberId)}`)),
-    startChat: async (memberId) =>
-      toChatReply(await request<WireChatReply>("POST", `/chat/threads/${id(memberId)}/conversations`)),
-    sendChatMessage: async (conversationId, text) =>
-      toChatReply(
-        await request<WireChatReply>("POST", `/chat/conversations/${id(conversationId)}/messages`, { text }),
+    getChatThread: async (memberId, worklistItemId) =>
+      toChatThread(
+        await request<WireChatThread>(
+          "GET",
+          `/chat/threads/${id(memberId)}${toQuery({ worklist_item_id: worklistItemId })}`,
+        ),
       ),
-    endChat: async (conversationId) =>
-      toChatReply(await request<WireChatReply>("POST", `/chat/conversations/${id(conversationId)}/end`)),
+    startChat: async (memberId, worklistItemId) =>
+      toChatReply(
+        await request<WireChatReply>(
+          "POST",
+          `/chat/threads/${id(memberId)}/conversations${toQuery({ worklist_item_id: worklistItemId })}`,
+        ),
+      ),
+    sendChatMessage: async (conversationId, text, worklistItemId) =>
+      toChatReply(
+        await request<WireChatReply>(
+          "POST",
+          `/chat/conversations/${id(conversationId)}/messages${toQuery({ worklist_item_id: worklistItemId })}`,
+          { text },
+        ),
+      ),
+    endChat: async (conversationId, worklistItemId) =>
+      toChatReply(
+        await request<WireChatReply>(
+          "POST",
+          `/chat/conversations/${id(conversationId)}/end${toQuery({ worklist_item_id: worklistItemId })}`,
+        ),
+      ),
     getAgentCalendar: async (weekStart) => {
       const wire = await request<WireAgentCalendar>("GET", `/agent-calendar${toQuery({ week_start: weekStart })}`);
       return {
@@ -1267,7 +1284,7 @@ export function createHttpApi(): ApiClient {
           campaign_member_id: input.memberId,
           care_gap_id: input.careGapId,
           slot_id: input.slotId,
-          visit_mode: input.visitMode,
+          visit_mode: input.visitMode ?? "in_person",
         }),
       ),
 

@@ -86,10 +86,9 @@ def member_block_reason(
         return "not_eligible"
     if member.workflow_status is not WorkflowStatus.OPEN:
         return "workflow_not_open"
-    # Re-read consent here: it can be withdrawn after the cohort was built.
     patient = db.get(Patient, member.patient_id)
-    if patient is None or not patient.voice_consent:
-        return "no_voice_consent"
+    if patient is None:
+        return "not_eligible"
     if outside_patient_window(patient, moment):
         return "outside_patient_calling_window"
     if not has_open_target_gap(db, campaign, member):

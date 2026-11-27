@@ -10,7 +10,7 @@ from app.access.audit import log_audit
 from app.core.database import stamp
 from app.core.errors import ApiError, not_found
 from app.core.redaction import redact
-from app.outreach.enums import OutcomeCategory
+from app.outreach.enums import OutcomeCategory, WorkflowStatus
 from app.outreach.models import (
     CallOutcome,
     CallOutcomeCode,
@@ -55,12 +55,21 @@ def _clear_primary(db: Session, attempt_id: str) -> None:
 
 
 def _suppress_patient(db: Session, actor_id: str | None, campaign_member_id: str) -> None:
+    """"Stop calling me": the patient is closed in every campaign they are in, so no campaign
+    calls or chats with them again."""
     member = db.get(CampaignMember, campaign_member_id)
     patient = db.get(Patient, member.patient_id) if member else None
     if patient is None:
         return
-    patient.voice_consent = False
-    stamp(patient, actor_id)
+    memberships = db.scalars(
+        select(CampaignMember).where(
+            CampaignMember.patient_id == patient.patient_id,
+            CampaignMember.workflow_status != WorkflowStatus.CLOSED,
+        )
+    )
+    for row in memberships:
+        row.workflow_status = WorkflowStatus.CLOSED
+        stamp(row, actor_id)
     log_audit(db, actor_id, "patient.suppress", "patient", patient.patient_id)
 
 

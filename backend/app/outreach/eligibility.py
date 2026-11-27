@@ -70,8 +70,6 @@ def enrolled_elsewhere(
 
 
 def exclusion_reason(patient: Patient, has_appointment: bool, rules: PackRules) -> str | None:
-    if rules.require_voice_consent and not patient.voice_consent:
-        return "no_voice_consent"
     if patient.contact_preference.value in rules.excluded_contact_preferences:
         return f"contact_preference_{patient.contact_preference.value}"
     if rules.exclude_existing_appointment and has_appointment:
@@ -178,6 +176,27 @@ def _rejection(patient_id: str, reason: str) -> dict[str, str]:
     return {"patient_id": patient_id, "reason": reason}
 
 
+# A patient who passed every check but did not fit: the free appointment slots ran out first.
+NO_FREE_SLOT = "no_free_slot"
+NO_CAPACITY_MESSAGE = (
+    "Additional patients cannot be added because no appointment slots are currently "
+    "available for this care gap and campaign period."
+)
+
+
+def _within_capacity(
+    accepted: list[str], rejected: list[dict[str, str]], capacity: int | None
+) -> list[str]:
+    """Keeps the first `capacity` accepted patients (in the order they were chosen) and records
+    the rest as refused for lack of a slot. Nobody fits at all: 409, nothing is saved."""
+    if capacity is None:
+        return accepted
+    if accepted and capacity <= 0:
+        raise ApiError(409, "no_capacity", NO_CAPACITY_MESSAGE)
+    rejected.extend(_rejection(patient_id, NO_FREE_SLOT) for patient_id in accepted[capacity:])
+    return accepted[:capacity]
+
+
 def validate_selection(
     db: Session,
     campaign_id: str | None,
@@ -225,6 +244,7 @@ def build_selected_members(
     rules: PackRules,
     selected: Iterable[str],
     review: bool = False,
+    capacity: int | None = None,
 ) -> SelectionResult:
     """The draft calls exactly the selected patients who pass the rules again. Patients the
     rules exclude stay listed as excluded (with the reason), so the coordinator sees why.
@@ -232,12 +252,16 @@ def build_selected_members(
     `review`: the Admin changes the coordinator's proposed list before approving, so the list
     may also change while the campaign is submitted or approved (not yet calling).
 
+    `capacity`: the free appointment slots for this campaign. With 30 patients chosen and 20
+    slots, the first 20 are taken and the other 10 come back refused (`no_free_slot`). With no
+    slot at all nothing is saved (409 no_capacity).
+
     At least one selected patient must be accepted, or nothing is saved (422).
     """
     chosen = list(selected)
     if not chosen:
         raise ApiError(422, "no_patients_selected", NO_PATIENT_SELECTED)
-    result = _build(db, actor_id, campaign_id, rules, chosen, review)
+    result = _build(db, actor_id, campaign_id, rules, chosen, review, capacity)
     if result.selected == 0:
         raise ApiError(422, "no_patients_selected", NOTHING_LEFT_SELECTED)
     return result
@@ -250,6 +274,7 @@ def _build(
     rules: PackRules,
     selected: Iterable[str] | None,
     review: bool = False,
+    capacity: int | None = None,
 ) -> SelectionResult:
     """Safe to run again: an existing member is re-evaluated, never duplicated.
 
@@ -281,7 +306,7 @@ def _build(
         accepted, result.rejected = validate_selection(
             db, campaign_id, gap_codes, selected, rules
         )
-        chosen = set(accepted)
+        chosen = set(_within_capacity(accepted, result.rejected, capacity))
 
     matched: set[str] = set()
     for patient in _patients_with_target_gaps(db, gap_codes, rules):
@@ -328,7 +353,8 @@ def add_members(
 ) -> SelectionResult:
     """Adds patients to a campaign that is a draft or already calling. The caller passes the
     appointment capacity as it is right now (rechecked on every request, never the number the
-    screen showed): nobody is added when there is no room, and never more than the room left.
+    screen showed): nobody is added when there is no room, and never more than the room left:
+    the first patients that fit are added and the rest come back refused (`no_free_slot`).
     """
     campaign = get_campaign(db, campaign_id)
     if campaign.status is CampaignStatus.COMPLETED:
@@ -337,12 +363,7 @@ def add_members(
     if not wanted:
         raise ApiError(422, "no_patients_selected", "Select at least one patient to add.")
     if remaining_capacity <= 0:
-        raise ApiError(
-            409,
-            "no_capacity",
-            "Additional patients cannot be added because no appointment slots are currently "
-            "available for this care gap and campaign period.",
-        )
+        raise ApiError(409, "no_capacity", NO_CAPACITY_MESSAGE)
     gap_codes = get_gap_codes(db, campaign_id)
     accepted, rejected = validate_selection(db, campaign_id, gap_codes, wanted, rules)
     existing = {
@@ -358,13 +379,7 @@ def add_members(
             rejected.append(_rejection(patient_id, "already_member"))
         else:
             new.append(patient_id)
-    if len(new) > remaining_capacity:
-        raise ApiError(
-            409,
-            "capacity_exceeded",
-            f"Only {remaining_capacity} more {'patient' if remaining_capacity == 1 else 'patients'}"
-            f" can be added: there are not enough free appointment slots for {len(new)}.",
-        )
+    new = _within_capacity(new, rejected, remaining_capacity)
     for patient_id in new:
         member = existing.get(patient_id)
         if member is None:

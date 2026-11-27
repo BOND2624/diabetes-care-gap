@@ -74,7 +74,6 @@ const WIRE_PATIENT = {
   zip_code: "10001",
   preferred_language: "en",
   contact_preference: "voice",
-  voice_consent: true,
   in_diabetes_program: true,
   calling_window_start: "16:00:00",
   calling_window_end: "20:00:00",
@@ -116,7 +115,7 @@ function wireFor(method: string, url: string): unknown {
   if (path.endsWith("/build-members")) return { eligible: 5, excluded: 1 };
   if (path.endsWith("/run-batch")) return { queued: 2, processed: 2, skipped: {} };
   if (path.endsWith("/members")) {
-    return [{ campaign_member_id: "m1", campaign_id: "c1", patient_id: "MRN-002", eligibility_status: "excluded", member_status: "no_voice_consent", workflow_status: "open" }];
+    return [{ campaign_member_id: "m1", campaign_id: "c1", patient_id: "MRN-002", eligibility_status: "excluded", member_status: "contact_preference_mail", workflow_status: "open" }];
   }
   if (path.includes("/campaign-members/")) {
     return { campaign_member_id: "m1", campaign_id: "c1", patient_id: "MRN-002", eligibility_status: "eligible", member_status: "not_contacted", workflow_status: "paused" };
@@ -320,7 +319,7 @@ describe("createHttpApi", () => {
 
   it("shows an excluded member's reason", async () => {
     const [member] = await api.listCampaignMembers("c1");
-    expect(member).toMatchObject({ patientToken: "MRN-002", status: "excluded", exclusionReason: "no_voice_consent" });
+    expect(member).toMatchObject({ patientToken: "MRN-002", status: "excluded", exclusionReason: "contact_preference_mail" });
   });
 
   it("maps worklist items with the patient and campaign", async () => {

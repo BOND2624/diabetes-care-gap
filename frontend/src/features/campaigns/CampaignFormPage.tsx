@@ -124,8 +124,15 @@ function SlotPreview({
           ) : (
             <p className="slot-short">
               <strong>{eligibleCount}</strong> selected patients, <strong>{available}</strong>{" "}
-              {available === 1 ? "slot" : "slots"}: about <strong>{short}</strong> may not get a visit in these dates.
-              Select fewer patients, choose longer dates, or ask an Admin to add slots.
+              {available === 1 ? "slot" : "slots"}:{" "}
+              {available === 0 ? (
+                <>no patient can be added. Choose other dates, or ask an Admin to add slots.</>
+              ) : (
+                <>
+                  only the first <strong>{available}</strong> will be added and the other <strong>{short}</strong> will
+                  not. Untick the patients you do not want first, choose longer dates, or ask an Admin to add slots.
+                </>
+              )}
             </p>
           ))}
       </>
@@ -327,7 +334,7 @@ export function IndeterminateCheckbox({
   );
 }
 
-/** "no_voice_consent" ×3, "existing_appointment" ×1 → "No voice consent: 3, Existing appointment: 1". */
+/** "contact_preference_mail" ×3, "existing_appointment" ×1 → "Prefers mail: 3, Existing appointment: 1". */
 function summarizeReasons(rows: EligiblePatient[]): string {
   const counts = new Map<string, number>();
   for (const row of rows) {
@@ -363,19 +370,18 @@ function CampaignForm({ options, campaign, defaults }: CampaignFormProps) {
     [api, careGapCode, campaign?.id],
   );
   const eligible = useAsync(loadEligible).state;
-  // The ticked patients (MRNs). Until someone ticks a box, a draft being edited shows the
-  // patients it already calls (a new campaign: nobody).
+  // The ticked patients (MRNs). Until someone ticks or unticks a box, a draft being edited shows
+  // the patients it already calls; otherwise (a new campaign, or a new care gap) every patient
+  // who can be ticked is ticked, and the user unticks the ones not to call.
   const [picked, setPicked] = useState<Set<string> | null>(null);
-  const selected = useMemo(
-    () =>
-      picked ??
-      new Set(
-        eligible.status === "success" && eligible.data
-          ? eligible.data.filter((row) => row.isMember).map((row) => row.patientToken)
-          : [],
-      ),
-    [picked, eligible],
-  );
+  const [gapChanged, setGapChanged] = useState(false);
+  const selected = useMemo(() => {
+    if (picked) return picked;
+    const rows = eligible.status === "success" && eligible.data ? eligible.data : [];
+    const members = campaign && !gapChanged ? rows.filter((row) => row.isMember) : [];
+    const ticked = members.length > 0 ? members : rows.filter((row) => row.eligible && row.selectable);
+    return new Set(ticked.map((row) => row.patientToken));
+  }, [picked, eligible, campaign, gapChanged]);
 
   function changeSelection(next: Set<string>) {
     setPicked(next);
@@ -386,10 +392,21 @@ function CampaignForm({ options, campaign, defaults }: CampaignFormProps) {
     setValues((current) => ({ ...current, [field]: value }));
   }
 
-  /** One care gap per campaign: choosing one replaces the previous choice (and the selection). */
+  /** One care gap per campaign: choosing one replaces the previous choice, and its eligible
+   * patients start out all ticked. */
   function chooseGap(code: string) {
     setValues((current) => ({ ...current, careGapCodes: code ? [code] : [] }));
-    setPicked(new Set());
+    setGapChanged(true);
+    setPicked(null);
+  }
+
+  /** The ticked patients in the order of the list: when there are fewer free slots than ticked
+   * patients, the server takes them from the top. */
+  function selectedInListOrder(): string[] {
+    const rows = eligible.status === "success" && eligible.data ? eligible.data : [];
+    const inList = rows.map((row) => row.patientToken).filter((token) => selected.has(token));
+    const listed = new Set(inList);
+    return [...inList, ...[...selected].filter((token) => !listed.has(token))];
   }
 
   function validInput(): CampaignInput | null {
@@ -402,7 +419,7 @@ function CampaignForm({ options, campaign, defaults }: CampaignFormProps) {
     setErrors(found);
     return Object.keys(found).filter((key) => found[key as keyof typeof found]).length > 0
       ? null
-      : { ...toCampaignInput(values), patientIds: [...selected] };
+      : { ...toCampaignInput(values), patientIds: selectedInListOrder() };
   }
 
   async function handleSubmit(event: FormEvent) {

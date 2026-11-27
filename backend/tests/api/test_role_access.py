@@ -19,6 +19,8 @@ COORDINATOR = (AppRole.ADMIN, AppRole.STAFF_COORDINATOR, AppRole.CAMPAIGN_COORDI
 ANY = (*COORDINATOR, AppRole.STAFF)
 # The two coordinators have different jobs (app/access/roles.py).
 PLANNER = (AppRole.ADMIN, AppRole.CAMPAIGN_COORDINATOR)
+# Chat: planners, and the people working the Worklist (Start Chat on their item).
+CHAT_ROLES = (*PLANNER, AppRole.STAFF_COORDINATOR, AppRole.STAFF)
 SUPERVISOR = (AppRole.ADMIN, AppRole.STAFF_COORDINATOR)
 WORKER = (*SUPERVISOR, AppRole.STAFF)
 
@@ -58,10 +60,12 @@ ROLE_RULES = [
     ("POST", "/patient-call/preview", PLANNER),
     ("POST", "/patient-call/finish", PLANNER),
     ("GET", "/chat/threads", PLANNER),
-    ("GET", "/chat/threads/x", PLANNER),
-    ("POST", "/chat/threads/x/conversations", PLANNER),
-    ("POST", "/chat/conversations/x/messages", PLANNER),
-    ("POST", "/chat/conversations/x/end", PLANNER),
+    # One patient's thread: planners, and Worklist workers for a patient they have an open
+    # item for (checked per patient: tests/scenarios/test_chat.py).
+    ("GET", "/chat/threads/x", CHAT_ROLES),
+    ("POST", "/chat/threads/x/conversations", CHAT_ROLES),
+    ("POST", "/chat/conversations/x/messages", CHAT_ROLES),
+    ("POST", "/chat/conversations/x/end", CHAT_ROLES),
     ("POST", "/patients/x/care-gaps", PLANNER),
     ("PATCH", "/care-gaps/x", SUPERVISOR),
     ("GET", "/campaigns", ANY),

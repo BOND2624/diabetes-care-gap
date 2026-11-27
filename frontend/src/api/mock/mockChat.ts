@@ -36,16 +36,18 @@ export function createMockChat(api: BaseMockApi, state: MockState): Pick<ApiClie
     throw new ApiError(409, "This conversation has ended");
   }
 
+  // Patients whose thread was opened from their open Worklist item (Open Chat): as on the
+  // server, that item does not hold the conversation back.
+  const handover = new Set<string>();
+
   function whyNot(campaignId: string, memberId: string): string | null {
     const { member } = locate(memberId);
     const campaign = state.campaigns.find((row) => row.id === campaignId);
-    const patient = state.patients.find((row) => row.id === member.patientToken);
     if (campaign?.status !== "running") return "The campaign is not running.";
-    if (patient && !patient.voiceConsent) return "The patient has no voice consent (or asked not to be contacted).";
     if (member.workflowStatus === "closed") return "This patient is finished in this campaign.";
     const open = state.worklist.filter((item) => item.memberId === memberId && item.status !== "resolved");
-    if (member.workflowStatus === "paused" && open.some((item) => item.type !== "callback")) {
-      return "A worklist item for this patient is still open; a person handles the patient first.";
+    if (member.workflowStatus === "paused" && open.some((item) => item.type !== "callback") && !handover.has(memberId)) {
+      return "A worklist item for this patient is still open; a person handles the patient first. Use Start Chat on that Worklist item to continue the conversation.";
     }
     return null;
   }
@@ -118,7 +120,6 @@ export function createMockChat(api: BaseMockApi, state: MockState): Pick<ApiClie
         dateOfBirth: patient.dateOfBirth,
         zipCode: patient.zipCode,
         preferredLanguage: patient.preferredLanguage,
-        voiceConsent: patient.voiceConsent,
         callingWindowStart: patient.callingWindowStart ?? null,
         callingWindowEnd: patient.callingWindowEnd ?? null,
       },
@@ -200,8 +201,12 @@ export function createMockChat(api: BaseMockApi, state: MockState): Pick<ApiClie
         }),
       );
     },
-    getChatThread: (memberId) => thread(memberId),
-    startChat: async (memberId) => {
+    getChatThread: (memberId, worklistItemId) => {
+      if (worklistItemId) handover.add(memberId);
+      return thread(memberId);
+    },
+    startChat: async (memberId, worklistItemId) => {
+      if (worklistItemId) handover.add(memberId);
       const { campaignId, member } = locate(memberId);
       const running = live.get(memberId);
       if (running) return reply(memberId, running.conversationId, [], false);

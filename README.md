@@ -55,6 +55,9 @@ All patients in this app are made-up test data.
 | **Staff** | `outreach@example.com` | Works the Worklist items assigned to them (general callbacks): start, help the patient, resolve. Sees everything else read-only. |
 
 - Passwords are the ones set when the demo users were created; the first sign-in asks for a new one.
+  On a fresh copy, `python -m app.outreach.seed --demo` creates these 4 users and prints each
+  one's **temporary password** once (valid 24 hours; write them down).
+  `python -m app.outreach.seed --reset-admin-password` gives the Admin a new one if needed.
 - The Admin can change what any one person may do on the **Permissions** page (see below).
 - What you can see in the menu depends on your role. The server checks the same rules on every
   action, so hiding a button is never the only protection.
@@ -83,7 +86,7 @@ The headline numbers for all campaigns, or one campaign and a date range (**Filt
 ### 3.3 Patients (everyone)
 - Search patients by **MRN** (the patient's record number, like `MRN-002`).
 - Open a patient to see:
-  - **Patient details**: contact preference, voice consent, calling hours.
+  - **Patient details**: contact preference, calling hours.
   - **Campaigns** they are in (and past ones).
   - **Appointments** (upcoming and past).
   - **Care gaps**: open or closed. The Staff Coordinator and Admin can change the status.
@@ -102,7 +105,7 @@ The headline numbers for all campaigns, or one campaign and a date range (**Filt
    that care gap has in those dates.
 4. **Eligible patients**: a checkbox before each MRN, plus **Select All** (it only ticks the
    patients the search is showing, and never ones that cannot be called).
-   - Greyed-out patients cannot be ticked, with the reason (no voice consent, prefers mail,
+   - Greyed-out patients cannot be ticked, with the reason (prefers mail,
      already in another active campaign for this care gap, already booked).
    - **At least one patient must be ticked**, or the campaign is not saved: "Select at least
      one eligible patient before creating the campaign." The server checks this too, and checks
@@ -135,10 +138,20 @@ The headline numbers for all campaigns, or one campaign and a date range (**Filt
     cancelled; their past calls stay on record. A campaign always keeps at least one patient.
   - **Excluded** tab: patients who cannot be called, with the reason.
 
-### 3.5 Chat (Campaign Coordinator, Admin)
+### 3.5 Chat (Campaign Coordinator, Admin; Worklist staff from their item)
 You play the patient and talk to the voice agent exactly as it would speak on a phone call.
 Everything is saved as you go.
-- Choose a **campaign**, then a **patient**. Patients who are **Ready to chat** are listed first.
+- **From the menu** (Campaign Coordinator, Admin): choose a **campaign**, then a **patient**.
+  Patients who are **Ready to chat** are listed first.
+- **From the Worklist** (whoever handles the item: the assigned person, a Staff Coordinator or the
+  Admin): **Start Chat** on the item opens the Chat page on that patient and the conversation
+  starts by itself. One line at the top says **"Chat on behalf of Worklist item WL-…"**, and the
+  earlier conversations with the patient stay open in the **same chat window**, above the new
+  one, with a divider line between them (not folded away as transcripts to click open).
+- **Patient doesn't want to talk now** ("I'm busy", "not now", "call me back", "I don't want to
+  talk"), at the greeting or when asked for the date of birth: the agent does **not** ask for the
+  date of birth and says **nothing about the care gap**; it offers callback days and times from
+  its own call schedule and books the callback.
 - The agent checks identity (date of birth and ZIP code; these are hidden in the saved
   transcript), then explains the care gap.
 - **Booking:** the agent shows the next **two dates** with free slots ("21 Nov: 3 slots"), then
@@ -153,7 +166,8 @@ Everything is saved as you go.
 - When the conversation ends, the chat **stays on screen**, read-only, with a
   **Conversation completed** panel: the outcome, the appointment (date, time, confirmation
   number) or the Worklist item and who it went to, and the next action. Buttons: Open Worklist
-  Item, Return to Campaign, Select Another Patient.
+  Item, Return to Campaign (the patient list stays on the left, so there is no "Select Another
+  Patient").
 - The side panel **In the system now** shows what was recorded: findings, Worklist items,
   appointments, care gaps.
 - Opening the patient again shows the latest conversation.
@@ -182,7 +196,10 @@ Things that need a person: **callbacks**, **escalations** (questions, safety con
   assigned to, the callback time.
   - **Start Work**: the assigned person starts it (Assigned → In progress).
   - **Resolve** with a note (and, for a paused patient, whether to resume the calls).
-  - **Book appointment** (Staff Coordinator, Admin).
+  - **Book appointment** (Staff Coordinator, Admin): only a **Date**, then a **Time** on that
+    date. The care gap comes from the campaign, and there is no visit type to choose.
+  - **Start Chat**, next to Book appointment: talk with the patient on the Chat page without
+    searching for them there (see 3.5).
   - **Save callback time** (Staff Coordinator, Admin). It must be a free slot in the agent's
     schedule, otherwise: "The voice agent already has a call at that time (one call per 10
     minutes); choose another time".
@@ -295,8 +312,9 @@ shows it as a **Rescheduled Call**.
 - **Add Patients only while appointment capacity is left.** Capacity = free slots of that care
   gap in the campaign's dates, minus slots its patients need, minus slots being booked. It is
   checked again on the server every time.
-- **Patients are never called** without voice consent, if they prefer mail, outside the calling
-  window, more than the maximum calls, or sooner than the retry spacing.
+- **Patients are never called** if they prefer mail, said "stop calling me" (closed in their
+  campaigns), outside the calling window, more than the maximum calls, or sooner than the retry
+  spacing.
 - **One call per 10-minute slot** in the agent's schedule.
 - **Calls last at most 10 minutes** (warning at 7).
 - **Nothing is booked without the patient's confirmation**, and the slot is checked again.
@@ -350,6 +368,15 @@ Open the item: http://localhost:5181/worklist?item=...
 You need Python 3.12 and Node 22. On the development machine they are on `D:` (see
 `backend/README.md`).
 
+**First time only, after unzipping:**
+```powershell
+# backend/
+python -m venv .venv                                         # Python 3.12
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+Copy-Item .env.example .env                                  # then fill in your own values (optional for the demo)
+```
+The database (`dev.db`) is not in the zip: the two commands below create it with demo data.
+
 **Backend** (in `backend/`):
 ```powershell
 .\.venv\Scripts\python.exe -m alembic upgrade head          # create or update the database
@@ -391,15 +418,14 @@ For a quick demo of the time limit, start the backend with `$env:MAX_CALL_SECOND
 **Automatic tests**
 ```powershell
 # backend/
-.\.venv\Scripts\python.exe -m pytest -q          # about 1,000 tests
+.\.venv\Scripts\python.exe -m pytest -q          # 1,039 tests
 .\.venv\Scripts\python.exe -m ruff check app tests
 # frontend/
-npx vitest run                                   # about 320 tests
+npx vitest run                                   # 327 tests
 npx tsc -b --noEmit
 npx eslint src
 ```
-On Windows, 3 backend tests in `test_agent_slots_and_clock.py` cannot run (they need a Linux-only
-clock function). Everything else passes.
+All of them pass, on Windows too. The tests use the 10-minute call limit whatever `.env` sets.
 
 **By hand: a full walk-through**
 1. As `campaigns@example.com`: create a **Primary Care Follow-up** campaign, tick MRN-002,
@@ -415,6 +441,12 @@ clock function). Everything else passes.
    email.admin_alert**.
 6. As `coordinator@example.com` or `outreach@example.com`: open **Worklist**, **Start Work**,
    **Resolve** with a note; check the **Audit log** as Admin.
+7. On a Worklist item, click **Start Chat**: the Chat page opens on that patient with "Chat on
+   behalf of Worklist item WL-…" and the conversation already started; earlier conversations are
+   above it in the same window.
+8. In a chat, answer the greeting with "I'm busy, I don't want to talk now": no date-of-birth
+   question, no care-gap details, and callback days and times from the agent's schedule.
+9. On a Worklist item, **Book appointment**: pick a **Date**, then a **Time**, and book.
 
 ---
 
@@ -440,6 +472,17 @@ From **final changes.txt** and the **handwritten notes**:
 | 14 | Chat lists Ready to chat patients first, and reopens on the latest conversation | Chat |
 | 15 | Free call slots shown with their real count per day ("78 free call slots") | Chat |
 
+**Latest changes (November 2026):**
+
+| # | Change | Where to see it |
+|---|---|---|
+| 16 | New campaign: every eligible patient is ticked by default (untick to leave out); Add Patients sits on the Eligible / Excluded tabs line | New campaign form, Campaign page |
+| 17 | More patients ticked than free appointment slots: the first ones up to the free slots are added, the rest are listed in an alert ("No free appointment slot left"); the server enforces it | New campaign form, Add Patients |
+| 18 | Worklist **Start Chat** next to Book appointment: opens the Chat page on that patient, starts the conversation, one line "Chat on behalf of Worklist item …", earlier conversations kept open in the same window | Worklist, Chat |
+| 19 | Worklist **Book appointment**: just Date, then Time; the campaign's care gap is used, no visit type | Worklist |
+| 20 | Patient who doesn't want to talk now: no date of birth, no care-gap details, callback days and times from the agent's call schedule | Chat |
+| 21 | Voice consent removed (voice-only use case). "Stop calling me" closes the patient in their campaigns so nobody calls them again | Campaigns, Chat |
+
 No new roles were added: every concern is handled by the 4 existing roles.
 
 ---
@@ -449,6 +492,13 @@ No new roles were added: every concern is handled by the 4 existing roles.
 - **Demo / storytelling script**: features, how to show each one, where the impact is, and
   end-user support (final changes.txt section 12 and the handwritten notes).
 - **Real email sending**: needs the mail server settings (section 6).
+- **Voice (speech) for the agent**: the realtime agent (`AGENT_ENGINE=realtime`) needs an Azure
+  OpenAI realtime deployment (e.g. `gpt-realtime-mini`); our subscription has no quota for it yet
+  (requested). Options once it is there: a browser microphone, or a phone line (Twilio trial /
+  Azure Communication Services) through `backend/app/telephony`.
+- **Consent**: the use case lists consent as a campaign rule and a data field; it was removed on
+  request (voice only). Confirm with the mentor whether a simple "consent to be called" should
+  come back.
 - Optional: in the chat, show the 7-minute warning and 10-minute stop even when the patient is
   silent (a phone call already does this).
 

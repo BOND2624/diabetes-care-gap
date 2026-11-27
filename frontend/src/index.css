@@ -1065,6 +1065,15 @@ a.mono:hover { text-decoration: underline; }
 /* ---- Chat: campaign patients | the thread | what the system now holds ---- */
 .chat-layout { display: grid; grid-template-columns: minmax(14rem, 1fr) minmax(0, 2.2fr) minmax(16rem, 1.2fr); gap: 1rem; align-items: start; }
 .chat-layout > .card { margin-bottom: 0; min-width: 0; }
+/* Opened from a Worklist item: just the patient's thread and what the system holds. */
+.chat-layout.chat-layout-single { grid-template-columns: minmax(0, 2.2fr) minmax(16rem, 1.2fr); }
+.chat-layout.chat-layout-single > .chat-system { grid-column: auto; }
+.chat-back { display: inline-flex; align-items: center; gap: 0.35rem; margin: 0 0 1rem; }
+/* Chat on behalf of a Worklist item: one line above the chat. */
+.chat-on-behalf { display: flex; align-items: center; gap: 0.45rem; margin: 0 0 0.85rem; padding: 0.55rem 0.85rem; border: 1px solid var(--blue-200); border-left: 4px solid var(--blue-600); border-radius: var(--radius); background: var(--blue-50); font-size: 0.9rem; overflow-wrap: anywhere; }
+/* One continuous chat: a thin line where one conversation ended and the next began. */
+.chat-divider { list-style: none; display: flex; align-items: center; gap: 0.6rem; margin: 0.4rem 0; color: var(--slate-500, #64748b); font-size: 0.75rem; }
+.chat-divider::before, .chat-divider::after { content: ""; flex: 1; border-top: 1px dashed var(--slate-300, #cbd5e1); }
 .chat-threads h2, .chat-system h2 { margin-top: 0; font-size: 1.05rem; }
 .chat-threads .field { margin-bottom: 0.5rem; }
 .chat-thread-list { list-style: none; margin: 0.5rem -0.25rem 0 0; padding: 0 0.25rem 0 0; display: flex; flex-direction: column; gap: 0.4rem; max-height: 36rem; overflow-y: auto; overscroll-behavior: contain; }
@@ -1121,7 +1130,7 @@ a.mono:hover { text-decoration: underline; }
 .chat-system-note { margin-top: 1rem; padding-top: 0.75rem; border-top: 1px solid var(--border); font-size: 0.85rem; }
 @media (max-width: 1200px) { .chat-layout { grid-template-columns: minmax(13rem, 1fr) minmax(0, 2fr); } .chat-system { grid-column: 1 / -1; } }
 @media (max-width: 900px) {
-  .chat-layout { grid-template-columns: minmax(0, 1fr); }
+  .chat-layout, .chat-layout.chat-layout-single { grid-template-columns: minmax(0, 1fr); }
   .chat-thread-list { max-height: 15rem; }
   .call-turn { max-width: 88%; }
 }
@@ -1143,6 +1152,18 @@ tr.row-disabled input { cursor: not-allowed; }
 .add-patients-counts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.15rem 0.9rem; margin: 0; font-size: 0.85rem; color: var(--text-secondary); }
 .add-patients-note { margin: 0; font-size: 0.8rem; text-align: right; }
 .add-patients-panel { margin-bottom: 1rem; }
+/* Start Chat on a Worklist item: the conversation inside the item's card. */
+/* Book Appointment on a Worklist item: a date, then a time, side by side. */
+.book-appointment { margin-top: 1rem; padding: 0.9rem 1rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-muted, transparent); }
+.book-appointment h3 { margin: 0 0 0.35rem; font-size: 1rem; }
+.book-for { margin: 0 0 0.6rem; font-size: 0.875rem; }
+.book-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 14rem)); gap: 0.75rem; }
+.book-fields select { width: 100%; }
+@media (max-width: 560px) { .book-fields { grid-template-columns: minmax(0, 1fr); } }
+/* Members: Eligible / Excluded tabs on the left, Add Patients on the right of the same line. */
+.tabs-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem 1rem; margin-bottom: 1.25rem; }
+.tabs-bar > .tabs { margin-bottom: 0; }
+.tabs-actions { margin-left: auto; }
 
 .chat-choices { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.5rem 0 0.75rem; }
 .chat-choices .btn { border-radius: var(--radius-pill); }

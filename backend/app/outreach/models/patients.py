@@ -33,7 +33,6 @@ class Patient(AuditColumns, Base):
     zip_code: Mapped[str] = mapped_column(String(10))
     preferred_language: Mapped[str] = mapped_column(String(10), default="en", index=True)
     contact_preference: Mapped[ContactPreference] = mapped_column(enum_column(ContactPreference))
-    voice_consent: Mapped[bool] = mapped_column(Boolean, default=False)
     in_diabetes_program: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     # When the patient prefers to be called (clinic local time). Both empty: any time inside the
     # campaign's window. A call needs both windows to be open.

@@ -129,7 +129,8 @@ def list_threads(db: Session, campaign_id: str) -> list[ThreadRow]:
     return threads
 
 
-def thread_view(db: Session, campaign_member_id: str) -> ThreadView:
+def thread_view(db: Session, campaign_member_id: str, handover: bool = False) -> ThreadView:
+    """`handover`: opened from the patient's open Worklist item (see live.block_reason)."""
     member, campaign, patient = live.load_member(db, campaign_member_id)
     running = live.live_call_for_member(campaign_member_id)
     if running is None:
@@ -175,7 +176,7 @@ def thread_view(db: Session, campaign_member_id: str) -> ThreadView:
         live_conversation_id=running.context.conversation_id if running else None,
         waiting_for_person=bool(running and running.waiting_for_person),
         agent_engine=running.engine.name if running else None,
-        block_reason=None if running else live.block_reason(db, campaign, member),
+        block_reason=None if running else live.block_reason(db, campaign, member, handover),
         timing_notes=[] if running else live.timing_notes(db, campaign, member),
         choices=list(running.choices) if running else [],
         user_names=user_names(db, [item.claimed_by for item in worklist]),

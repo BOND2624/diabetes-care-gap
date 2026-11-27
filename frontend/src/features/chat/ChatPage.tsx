@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../../api/ApiContext";
 import type { ChatChoice, ChatConversation, ChatReply, ChatThread, ChatThreadRow } from "../../api/types";
 import { AsyncView } from "../../components/AsyncView";
@@ -11,6 +11,9 @@ import { StatusBadge } from "../../components/StatusBadge";
 import { useAction } from "../../hooks/useAction";
 import { useAsync } from "../../hooks/useAsync";
 import { formatClock, formatDateTime, formatDayLong, humanize, roleLabel } from "../../lib/format";
+import { can } from "../../lib/permissions";
+import { useCurrentUser } from "../auth/AuthContext";
+import { chatLinkForItem } from "./chatLinks";
 import { useCareGapLabels } from "../campaigns/useCareGapLabels";
 
 const ENGINE_LABEL = { scripted: "Approved-script agent", realtime: "Realtime voice agent (LLM)" } as const;
@@ -22,9 +25,90 @@ const ENGINE_LABEL = { scripted: "Approved-script agent", realtime: "Realtime vo
  * (Worklist, Appointments, campaign status) now holds for the patient, straight from the database.
  */
 export function ChatPage() {
+  const user = useCurrentUser();
+  const [params] = useSearchParams();
+  const linkedMember = params.get("member") ?? "";
+  const itemId = params.get("item");
+  // Opened from a Worklist item (Open Chat): just that patient's thread, for everyone. The
+  // campaign's patient list is for people who run campaigns, opening Chat from the menu.
+  if (itemId || !can(user.role, "runCampaigns")) {
+    return <LinkedThread key={`${linkedMember}-${itemId ?? ""}`} memberId={linkedMember} itemId={itemId} />;
+  }
+  return <ChatWithLists linkedCampaign={params.get("campaign") ?? ""} linkedMember={linkedMember} />;
+}
+
+function BackToWorklist({ itemId }: { itemId: string | null }) {
+  return (
+    <Link className="chat-back" to={itemId ? `/worklist?item=${encodeURIComponent(itemId)}` : "/worklist"}>
+      ← Back to the Worklist item
+    </Link>
+  );
+}
+
+/** One line saying whose behalf the chat is on: the Worklist item it was started from. */
+function OnBehalfOfItem({ itemId }: { itemId: string }) {
   const api = useApi();
-  const [campaignId, setCampaignId] = useState("");
-  const [memberId, setMemberId] = useState("");
+  const load = useCallback(() => api.getWorklistItem(itemId), [api, itemId]);
+  const loaded = useAsync(load).state;
+  const item = loaded.status === "success" ? loaded.data : null;
+  return (
+    <p className="chat-on-behalf" role="note">
+      <Icon name="worklist" size={16} />
+      <span>
+        Chat on behalf of Worklist item <strong className="mono">{item?.reference ?? "…"}</strong>
+        {item && (
+          <>
+            {" "}
+            · {item.concernLabel ?? item.reason}
+            {item.assignedTo && <> · handled by {item.assignedTo}</>}
+          </>
+        )}
+      </span>
+    </p>
+  );
+}
+
+/** Someone working the Worklist continues the conversation with their item's patient. */
+function LinkedThread({ memberId, itemId }: { memberId: string; itemId: string | null }) {
+  const [params, setParams] = useSearchParams();
+  // Start Chat on the item: start the conversation once, then drop the flag from the address so a
+  // reload does not start another one.
+  const [autoStart] = useState(() => params.get("start") === "1");
+  useEffect(() => {
+    if (!params.has("start")) return;
+    const next = new URLSearchParams(params);
+    next.delete("start");
+    setParams(next, { replace: true });
+  }, [params, setParams]);
+
+  return (
+    <>
+      <PageHeader
+        title="Chat"
+        description="Continue the conversation with the patient of your Worklist item. Every message is saved straight away: bookings reach Appointments, escalations the Worklist."
+      />
+      <BackToWorklist itemId={itemId} />
+      {itemId && <OnBehalfOfItem itemId={itemId} />}
+      {memberId ? (
+        <div className="chat-layout chat-layout-single">
+          <ThreadPanel
+            memberId={memberId}
+            worklistItemId={itemId ?? undefined}
+            onChanged={() => undefined}
+            autoStart={autoStart}
+          />
+        </div>
+      ) : (
+        <Banner variant="info">Use Start Chat on a Worklist item to talk with its patient.</Banner>
+      )}
+    </>
+  );
+}
+
+function ChatWithLists({ linkedCampaign, linkedMember }: { linkedCampaign: string; linkedMember: string }) {
+  const api = useApi();
+  const [campaignId, setCampaignId] = useState(linkedCampaign);
+  const [memberId, setMemberId] = useState(linkedCampaign ? linkedMember : "");
   const [search, setSearch] = useState("");
 
   const loadCampaigns = useCallback(
@@ -141,12 +225,7 @@ export function ChatPage() {
             </AsyncView>
           </section>
           {memberId ? (
-            <ThreadPanel
-              key={memberId}
-              memberId={memberId}
-              onChanged={threads.refresh}
-              onSelectAnother={() => setMemberId("")}
-            />
+            <ThreadPanel key={memberId} memberId={memberId} onChanged={threads.refresh} withList />
           ) : (
             <section className="card chat-main" aria-label="Conversation">
               <div className="chat-empty">
@@ -165,17 +244,24 @@ export function ChatPage() {
 }
 
 /** One patient's thread: past conversations, the live one, and what the system now holds. */
-function ThreadPanel({
+export function ThreadPanel({
   memberId,
+  worklistItemId,
   onChanged,
-  onSelectAnother,
+  withList = false,
+  autoStart = false,
 }: {
   memberId: string;
+  /** Opened from this open Worklist item (Start Chat): one continuous chat with the patient. */
+  worklistItemId?: string;
   onChanged: () => void;
-  onSelectAnother: () => void;
+  /** Shown beside the campaign's patient list (Chat from the menu), not from a Worklist item. */
+  withList?: boolean;
+  /** Start Chat: the conversation starts as soon as the thread is loaded (the agent speaks first). */
+  autoStart?: boolean;
 }) {
   const api = useApi();
-  const load = useCallback(() => api.getChatThread(memberId), [api, memberId]);
+  const load = useCallback(() => api.getChatThread(memberId, worklistItemId), [api, memberId, worklistItemId]);
   const loaded = useAsync(load);
   const [thread, setThread] = useState<ChatThread | null>(null);
   const [notices, setNotices] = useState<string[]>([]);
@@ -199,6 +285,10 @@ function ThreadPanel({
     null;
   const past = current?.conversations.filter((conversation) => !conversation.live && conversation.id !== finished?.id) ?? [];
   const shownChoices = live ? (choices ?? current?.choices ?? []) : [];
+  // From a Worklist item it is one chat: the earlier conversations stay open in the same window,
+  // above the current one, instead of folded away as transcripts to click open.
+  const continuous = Boolean(worklistItemId);
+  const earlier = continuous ? past : [];
 
   async function act(action: () => Promise<ChatReply>) {
     const result = await talk.run(action);
@@ -211,10 +301,25 @@ function ThreadPanel({
     onChanged();
   }
 
+  // Start Chat: once, when the thread has loaded, start the conversation if none is live.
+  const autoStarted = useRef(false);
+  const loadedThread = loaded.state.status === "success" ? loaded.state.data : null;
+  useEffect(() => {
+    if (!autoStart || autoStarted.current || !loadedThread) return;
+    const timer = setTimeout(() => {
+      autoStarted.current = true;
+      const alreadyLive = loadedThread.conversations.some((conversation) => conversation.live);
+      if (loadedThread.canChat && !alreadyLive) void act(() => api.startChat(memberId, worklistItemId));
+    }, 0);
+    return () => clearTimeout(timer);
+    // act is recreated each render; this runs once per panel by design.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoStart, loadedThread]);
+
   async function say(text: string) {
     if (!text || !live) return;
     setPendingLine(text);
-    await act(() => api.sendChatMessage(live.id, text));
+    await act(() => api.sendChatMessage(live.id, text, worklistItemId));
     inputRef.current?.focus(); // ready for the next line without reaching for the mouse
   }
 
@@ -280,7 +385,7 @@ function ThreadPanel({
           </span>
         </p>
 
-        {past.length > 0 && (
+        {past.length > 0 && !continuous && (
           <div className="chat-history" aria-label="Earlier conversations">
             {past.map((conversation) => (
               <PastConversation key={conversation.id} conversation={conversation} />
@@ -300,7 +405,13 @@ function ThreadPanel({
                 </span>
                 {live.verified && <span className="badge badge-approved">Identity verified</span>}
               </p>
-              <Transcript conversation={live} pendingLine={pendingLine} answering={talk.pending} label="Live conversation" />
+              <Transcript
+                conversation={live}
+                earlier={earlier}
+                pendingLine={pendingLine}
+                answering={talk.pending}
+                label="Live conversation"
+              />
             </div>
             {shownChoices.length > 0 && (
               <div className="chat-choices" role="group" aria-label="Choose an answer">
@@ -347,7 +458,7 @@ function ThreadPanel({
                   type="button"
                   className="btn chat-hangup"
                   disabled={talk.pending}
-                  onClick={() => void act(() => api.endChat(live.id))}
+                  onClick={() => void act(() => api.endChat(live.id, worklistItemId))}
                 >
                   Hang up
                 </button>
@@ -362,7 +473,7 @@ function ThreadPanel({
                 <span>Conversation completed. The transcript stays here for review.</span>
                 {finished.verified && <span className="badge badge-approved">Identity verified</span>}
               </p>
-              <Transcript conversation={finished} label="Completed conversation" />
+              <Transcript conversation={finished} earlier={earlier} label="Completed conversation" />
             </div>
             {notices.map((notice) => (
               <Banner key={notice} variant="warning">
@@ -370,14 +481,19 @@ function ThreadPanel({
               </Banner>
             ))}
             {talk.error && <Banner variant="error">{talk.error}</Banner>}
-            {!current.canChat && current.whyNot && <Banner variant="info">{current.whyNot}</Banner>}
+            {!current.canChat && current.whyNot && (
+              <>
+                <Banner variant="info">{current.whyNot}</Banner>
+                {!worklistItemId && <ContinueFromItem thread={current} />}
+              </>
+            )}
             <CompletionCard
               conversation={finished}
               thread={current}
               canStartAgain={current.canChat}
               starting={talk.pending}
-              onStartAgain={() => void act(() => api.startChat(memberId))}
-              onSelectAnother={onSelectAnother}
+              onStartAgain={() => void act(() => api.startChat(memberId, worklistItemId))}
+              withList={withList}
             />
             <form className="call-reply chat-composer" aria-label="Reply as the patient" onSubmit={(event) => event.preventDefault()}>
               <FormField label="What the patient says" hint="The conversation has ended: the transcript is read-only.">
@@ -405,7 +521,7 @@ function ThreadPanel({
                   type="button"
                   className="btn btn-primary"
                   disabled={talk.pending}
-                  onClick={() => void act(() => api.startChat(memberId))}
+                  onClick={() => void act(() => api.startChat(memberId, worklistItemId))}
                 >
                   <Icon name="chat" size={16} />
                   {past.length ? "Start a new conversation" : "Start conversation"}
@@ -417,13 +533,38 @@ function ThreadPanel({
                 )}
               </>
             ) : (
-              <Banner variant="info">{current.whyNot ?? "This patient cannot be contacted now."}</Banner>
+              <>
+                <Banner variant="info">{current.whyNot ?? "This patient cannot be contacted now."}</Banner>
+                {!worklistItemId && <ContinueFromItem thread={current} />}
+              </>
             )}
           </div>
         )}
       </section>
       <SystemPanel thread={current} />
+
     </>
+  );
+}
+
+/**
+ * Chat from the menu, for a patient held back by an open Worklist item: continue from that item
+ * (the same as Open Chat on it), so the person handling it can carry on the conversation.
+ */
+function ContinueFromItem({ thread }: { thread: ChatThread }) {
+  const user = useCurrentUser();
+  const [params] = useSearchParams();
+  if (params.get("item")) return null; // already continuing from an item
+  const item = thread.worklist.find((row) => row.status !== "resolved" && row.type !== "callback");
+  const allowed = can(user.role, "runCampaigns") || can(user.role, "actOnWorklist");
+  if (!item || !allowed) return null;
+  return (
+    <p>
+      <Link className="btn btn-primary" to={chatLinkForItem(thread.campaignId, thread.memberId, item.id)}>
+        <Icon name="chat" size={16} />
+        Continue from Worklist item {item.reference}
+      </Link>
+    </p>
   );
 }
 
@@ -448,14 +589,14 @@ function CompletionCard({
   canStartAgain,
   starting,
   onStartAgain,
-  onSelectAnother,
+  withList,
 }: {
   conversation: ChatConversation;
   thread: ChatThread;
   canStartAgain: boolean;
   starting: boolean;
   onStartAgain: () => void;
-  onSelectAnother: () => void;
+  withList: boolean;
 }) {
   const appointment = thread.appointments.find((row) => row.conversationId === conversation.id) ?? null;
   const item = thread.worklist.find((row) => row.conversationId === conversation.id) ?? null;
@@ -514,12 +655,12 @@ function CompletionCard({
             Open Worklist Item
           </Link>
         )}
-        <Link className="btn" to={`/campaigns/${thread.campaignId}`}>
-          Return to Campaign
-        </Link>
-        <button type="button" className="btn" onClick={onSelectAnother}>
-          Select Another Patient
-        </button>
+        {/* The patient list stays on the left, so there is no "Select Another Patient". */}
+        {withList && (
+          <Link className="btn" to={`/campaigns/${thread.campaignId}`}>
+            Return to Campaign
+          </Link>
+        )}
         {canStartAgain && (
           <button type="button" className="btn" disabled={starting} onClick={onStartAgain}>
             Start another conversation
@@ -530,23 +671,64 @@ function CompletionCard({
   );
 }
 
+function turnLines(conversation: ChatConversation) {
+  return conversation.turns.flatMap((turn) => {
+    const lines = [];
+    if (turn.patientText !== null) {
+      lines.push(
+        <li key={`${conversation.id}-${turn.sequence}-p`} className="call-turn call-patient">
+          <span className="call-speaker">Patient</span>
+          <span className="call-text">{turn.patientText}</span>
+          {turn.safetyFlag !== "none" && <span className="badge badge-escalated">Safety: {humanize(turn.safetyFlag)}</span>}
+        </li>,
+      );
+    }
+    if (turn.agentText) {
+      lines.push(
+        <li key={`${conversation.id}-${turn.sequence}-a`} className="call-turn call-agent">
+          <span className="call-speaker">Agent</span>
+          <span className="call-text">{turn.agentText}</span>
+        </li>,
+      );
+    }
+    return lines;
+  });
+}
+
+/** A divider in the one continuous chat: where a conversation ended and the next one started. */
+function ConversationDivider({ conversation, ended }: { conversation: ChatConversation; ended: boolean }) {
+  const outcome = conversation.outcome ? (OUTCOME_WORDS[conversation.outcome] ?? humanize(conversation.outcome)) : null;
+  return (
+    <li className="chat-divider" role="separator">
+      <span>
+        {ended
+          ? `Ended${outcome ? `: ${outcome}` : ""}`
+          : `${conversation.channel === "chat" ? "Chat" : "Call"} · ${formatDateTime(conversation.startedAt)}`}
+      </span>
+    </li>
+  );
+}
+
 function Transcript({
   conversation,
+  earlier = [],
   pendingLine,
   answering,
   label,
 }: {
   conversation: ChatConversation;
+  /** Earlier conversations shown above, in the same window (one continuous chat). */
+  earlier?: ChatConversation[];
   pendingLine?: string | null;
   answering?: boolean;
   label: string;
 }) {
   const listRef = useRef<HTMLOListElement>(null);
   useEffect(() => {
-    // Keep the newest line in view as the conversation grows.
+    // Keep the newest line in view as the conversation grows (and when it opens after earlier ones).
     // Smooth in browsers through the stylesheet's scroll-behavior.
-    if (conversation.live && listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
-  }, [conversation, pendingLine, answering]);
+    if ((conversation.live || earlier.length > 0) && listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
+  }, [conversation, earlier.length, pendingLine, answering]);
   return (
     <ol
       ref={listRef}
@@ -554,27 +736,13 @@ function Transcript({
       aria-label={label}
       aria-live={conversation.live ? "polite" : undefined}
     >
-      {conversation.turns.flatMap((turn) => {
-        const lines = [];
-        if (turn.patientText !== null) {
-          lines.push(
-            <li key={`${turn.sequence}-p`} className="call-turn call-patient">
-              <span className="call-speaker">Patient</span>
-              <span className="call-text">{turn.patientText}</span>
-              {turn.safetyFlag !== "none" && <span className="badge badge-escalated">Safety: {humanize(turn.safetyFlag)}</span>}
-            </li>,
-          );
-        }
-        if (turn.agentText) {
-          lines.push(
-            <li key={`${turn.sequence}-a`} className="call-turn call-agent">
-              <span className="call-speaker">Agent</span>
-              <span className="call-text">{turn.agentText}</span>
-            </li>,
-          );
-        }
-        return lines;
-      })}
+      {earlier.flatMap((row) => [
+        <ConversationDivider key={`${row.id}-start`} conversation={row} ended={false} />,
+        ...turnLines(row),
+        <ConversationDivider key={`${row.id}-end`} conversation={row} ended />,
+      ])}
+      {earlier.length > 0 && <ConversationDivider conversation={conversation} ended={false} />}
+      {turnLines(conversation)}
       {pendingLine && (
         <li className="call-turn call-patient call-sending">
           <span className="call-speaker">Patient</span>
@@ -634,8 +802,6 @@ function SystemPanel({ thread }: { thread: ChatThread }) {
         <dd className="chat-badges">
           <StatusBadge value={thread.memberStatus} /> <StatusBadge value={thread.workflowStatus} />
         </dd>
-        <dt>Voice consent</dt>
-        <dd>{thread.patient.voiceConsent ? "Yes" : "No (do not contact)"}</dd>
       </dl>
       <h3>Care gaps</h3>
       {thread.careGaps.length === 0 ? (

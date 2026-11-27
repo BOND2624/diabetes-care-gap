@@ -90,8 +90,8 @@ def build_synthetic_patients() -> list[dict[str, Any]]:
                 "contact_preference": generator.choices(
                     ("voice", "sms", "mail"), weights=(80, 12, 8)
                 )[0],
-                "voice_consent": generator.random() < 0.9,
-                "in_diabetes_program": generator.random() < 0.95,
+                # The draw voice consent used is kept, so the rest of the data stays the same.
+                "in_diabetes_program": (generator.random(), generator.random())[1] < 0.95,
                 "calling_window_start": window[0] if window else None,
                 "calling_window_end": window[1] if window else None,
                 "care_gaps": [

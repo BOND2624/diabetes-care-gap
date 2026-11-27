@@ -11,7 +11,7 @@ from app.conversation.reminders import send_due_reminders
 from app.core.database import utc_now
 from app.outreach import appointments
 from app.outreach.appointments import BookingRequest
-from app.outreach.enums import ContactPreference, VisitMode
+from app.outreach.enums import ContactPreference, VisitMode, WorkflowStatus
 from app.outreach.models import Appointment, AppointmentSlot
 from app.outreach.pack import load_pack
 from tests.conftest import API
@@ -91,7 +91,7 @@ def test_a_patient_who_asked_not_to_be_contacted_gets_no_reminder(
     db: Session, running: dict[str, object]
 ) -> None:
     appointment = book_in(db, running, days_ahead=1)
-    running["patient"].voice_consent = False
+    running["member"].workflow_status = WorkflowStatus.CLOSED  # "stop calling me"
     sender = MockReminderSender()
     assert send_due_reminders(db, sender, load_pack()) == {
         "reminders_sent": 0,

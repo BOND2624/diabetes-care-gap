@@ -135,7 +135,7 @@ export interface CampaignInput {
 /** A selected patient the server refused on its own check, and why. */
 export interface RejectedPatient {
   patientToken: string;
-  reason: string; // no_voice_consent, already_enrolled, no_open_care_gap, already_member...
+  reason: string; // contact_preference_mail, already_enrolled, no_open_care_gap, already_member...
 }
 
 /** A saved campaign and what happened to the selected patients. */
@@ -176,7 +176,7 @@ export interface EligiblePatient {
   fullName: string;
   hospital: string;
   eligible: boolean;
-  /** For an excluded patient, why (for example no_voice_consent). */
+  /** For an excluded patient, why (for example contact_preference_mail). */
   exclusionReason: string | null;
   /** May be ticked: eligible and not already enrolled in another active campaign for this care gap. */
   selectable: boolean;
@@ -190,7 +190,7 @@ export interface CampaignMember {
   id: string;
   patientToken: string;
   status: MemberStatus;
-  /** For excluded members, why (for example no_voice_consent). */
+  /** For excluded members, why (for example contact_preference_mail). */
   exclusionReason: string | null;
   /** Latest outreach state for eligible members (not_contacted, appointment_scheduled, ...). */
   memberStatus: string;
@@ -255,7 +255,6 @@ export interface Patient {
   zipCode: string;
   preferredLanguage: string;
   contactPreference: "voice" | "sms" | "mail";
-  voiceConsent: boolean;
   inDiabetesProgram: boolean;
   /** Preferred calling hours (HH:mm); both null when the patient has no preference. */
   callingWindowStart: string | null;
@@ -362,6 +361,8 @@ export interface WorklistItem {
   patientToken: string; // the MRN
   patientName: string;
   hospital: string;
+  /** The campaign the patient is in (Open Chat opens this campaign's thread for them). */
+  campaignId?: string;
   campaignName: string;
   reason: string;
   updatedAt: string;
@@ -506,7 +507,8 @@ export interface BookingInput {
   memberId: string;
   careGapId: string;
   slotId: string;
-  visitMode: VisitMode;
+  /** Not asked any more (the campaign's care gap decides the visit): in person by default. */
+  visitMode?: VisitMode;
 }
 
 // ---- Admin ----
@@ -723,7 +725,6 @@ export interface ChatThread {
     dateOfBirth: string;
     zipCode: string;
     preferredLanguage: string;
-    voiceConsent: boolean;
     callingWindowStart: string | null;
     callingWindowEnd: string | null;
   };

@@ -170,11 +170,7 @@ export function createMockApi(options: { latencyMs?: number } = {}): ApiClient {
         state.careGaps.some((gap) => gap.patientToken === patient.id && wanted.has(gap.code) && gap.status !== "closed"),
       )
       .map((patient) => {
-        const reason = !patient.voiceConsent
-          ? "no_voice_consent"
-          : patient.contactPreference !== "voice"
-            ? `contact_preference_${patient.contactPreference}`
-            : null;
+        const reason = patient.contactPreference !== "voice" ? `contact_preference_${patient.contactPreference}` : null;
         return {
           patientToken: patient.id,
           fullName: patient.fullName,
@@ -830,16 +826,17 @@ export function createMockApi(options: { latencyMs?: number } = {}): ApiClient {
           });
       }),
 
+    // Chat runs on these too: Worklist workers chat with their item's patient (Start Chat).
     previewCall: (campaignId, patientToken, lines) =>
       respond(() => {
-        requirePlanner();
+        requireRole(...CAMPAIGN_PLANNERS, "staff_coordinator", "staff");
         const { bookedSlot: _booked, ...preview } = mockCall(campaignId, patientToken, lines);
         return preview;
       }),
 
     finishCall: (campaignId, patientToken, lines) =>
       respond(() => {
-        const user = requirePlanner();
+        const user = requireRole(...CAMPAIGN_PLANNERS, "staff_coordinator", "staff");
         const result = mockCall(campaignId, patientToken, lines);
         const found = findCampaign(campaignId);
         const member = (state.members[campaignId] ?? []).find((row) => row.patientToken === patientToken)!;
@@ -1418,7 +1415,7 @@ export function createMockApi(options: { latencyMs?: number } = {}): ApiClient {
           campaignName: findCampaign(campaignId).name,
           careGapCode: gap.code,
           start: new Date(`${slot.date}T${slot.startTime}:00`).toISOString(),
-          visitMode: input.visitMode,
+          visitMode: input.visitMode ?? "in_person",
           status: "booked",
           confirmationId: `CONF-${state.nextId}`,
           bookedInConversationId: null,

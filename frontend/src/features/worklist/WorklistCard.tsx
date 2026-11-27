@@ -11,6 +11,7 @@ import { can } from "../../lib/permissions";
 import { useCurrentUser } from "../auth/AuthContext";
 import { BookAppointmentForm } from "../appointments/BookAppointmentForm";
 import { useCareGapLabels } from "../campaigns/useCareGapLabels";
+import { canChatOnItem, chatLinkForItem } from "../chat/chatLinks";
 
 interface WorklistCardProps {
   item: WorklistItem;
@@ -46,6 +47,9 @@ export function WorklistCard({ item, assignees, onChanged, highlighted = false }
   const mine = item.assignedToId === user.id;
   const canResolve = can(user.role, "workWorklist") && open && (mine || coordinates);
   const canStart = canResolve && item.status === "assigned" && Boolean(item.assignedToId);
+  // Start Chat: the person handling the item talks with its patient on the Chat page, without
+  // looking the patient up there (the server checks who may).
+  const canChat = canChatOnItem(user, item);
   const label = `${item.reason} for ${item.patientToken}`;
   const gapLabel = useCareGapLabels();
 
@@ -215,6 +219,12 @@ export function WorklistCard({ item, assignees, onChanged, highlighted = false }
               Book appointment
             </button>
           )}
+          {canChat && (
+            <Link className="btn" to={chatLinkForItem(item.campaignId ?? "", item.memberId, item.id, true)}>
+              <Icon name="chat" size={15} />
+              Start Chat
+            </Link>
+          )}
         </div>
       )}
 
@@ -259,6 +269,7 @@ export function WorklistCard({ item, assignees, onChanged, highlighted = false }
         <BookAppointmentForm
           memberId={item.memberId}
           patientToken={item.patientToken}
+          careGapCode={item.careGapCode}
           onCancel={() => setBooking(false)}
           onBooked={(appointment) => {
             setBooking(false);

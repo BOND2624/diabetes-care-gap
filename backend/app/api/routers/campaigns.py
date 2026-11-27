@@ -165,6 +165,14 @@ def preview_eligibility(
     return [EligiblePatientOut(**row) for row in rows]
 
 
+def _selection_capacity(db: Session, campaign: Campaign) -> int:
+    """How many patients the campaign's list may hold: the free appointment slots for its care
+    gap in its dates, minus what other approved or running campaigns already need (the number
+    the form's Schedule availability box shows). Checked on the server on every save."""
+    capacity = campaign_capacity(db, campaign)
+    return capacity.available_slots if capacity.can_schedule else 0
+
+
 def _saved(db: Session, campaign: Campaign, result: SelectionResult) -> CampaignSavedOut:
     return CampaignSavedOut(
         **_present(db, campaign).model_dump(),
@@ -179,7 +187,9 @@ def create_campaign(
     body: CampaignCreate, db: DbSession, principal: CanEditCampaigns
 ) -> CampaignSavedOut:
     """Creates the draft with the selected patients (at least one). Each selected patient is
-    checked again; the answer says how many were taken and which were refused, and why."""
+    checked again; the answer says how many were taken and which were refused, and why.
+    Never more patients than free appointment slots: with 30 chosen and 20 slots the first 20
+    are taken and the other 10 are refused (`no_free_slot`)."""
     if body.end_date < body.start_date:
         raise ApiError(422, "invalid_dates", "End date is before the start date")
     values = body.model_dump()
@@ -189,7 +199,12 @@ def create_campaign(
     campaign = campaigns.create_campaign(db, principal.user_id, **values)
     db.flush()
     result = build_selected_members(
-        db, principal.user_id, campaign.campaign_id, load_pack().rules, patient_ids
+        db,
+        principal.user_id,
+        campaign.campaign_id,
+        load_pack().rules,
+        patient_ids,
+        capacity=_selection_capacity(db, campaign),
     )
     return _saved(db, campaign, result)
 
@@ -227,7 +242,12 @@ def update_campaign(
             )
         patient_ids = kept
     result = build_selected_members(
-        db, principal.user_id, campaign_id, load_pack().rules, patient_ids
+        db,
+        principal.user_id,
+        campaign_id,
+        load_pack().rules,
+        patient_ids,
+        capacity=_selection_capacity(db, campaign),
     )
     return _saved(db, campaign, result)
 
@@ -251,11 +271,19 @@ def set_selection(
 ) -> CampaignSavedOut:
     """Admin only: while reviewing a campaign (draft, submitted or approved: before it calls
     anyone) the Admin ticks and unticks patients. The coordinator's list is a proposal; this is
-    the list that is called. Each patient is checked again; at least one must remain (422)."""
+    the list that is called. Each patient is checked again; at least one must remain (422).
+    Never more patients than free appointment slots (the rest are refused, `no_free_slot`)."""
+    campaign = campaigns.get_campaign(db, campaign_id)
     result = build_selected_members(
-        db, admin.user_id, campaign_id, load_pack().rules, body.patient_ids, review=True
+        db,
+        admin.user_id,
+        campaign_id,
+        load_pack().rules,
+        body.patient_ids,
+        review=True,
+        capacity=_selection_capacity(db, campaign),
     )
-    return _saved(db, campaigns.get_campaign(db, campaign_id), result)
+    return _saved(db, campaign, result)
 
 
 @router.post("/campaigns/{campaign_id}/members/remove")
@@ -275,7 +303,8 @@ def add_campaign_members(
 ) -> AddMembersResult:
     """Admin only: adds patients while there is appointment capacity. The capacity is checked
     again here (another booking may have taken a slot since the screen loaded): nobody is added
-    when it is zero (409 no_capacity), and never more than it allows (409 capacity_exceeded)."""
+    when it is zero (409 no_capacity), and never more than it allows: the first patients that
+    fit are added and the rest come back in `rejected` (`no_free_slot`)."""
     campaign = campaigns.get_campaign(db, campaign_id)
     room = campaign_capacity(db, campaign).remaining_capacity
     result = add_members(

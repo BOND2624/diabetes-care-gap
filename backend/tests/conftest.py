@@ -5,6 +5,10 @@ import os
 # Tests never reach Azure, whatever a local .env holds: the scripted engine answers, and the
 # realtime-agent tests plug in a fake model themselves. Set before the app reads its settings.
 os.environ["AGENT_ENGINE"] = "scripted"
+# The call's time limit as the tests expect it (10 minutes, warning at 7), whatever a local .env
+# sets for a demo (e.g. MAX_CALL_SECONDS=900).
+os.environ["MAX_CALL_SECONDS"] = "600"
+os.environ["CALL_WARNING_SECONDS"] = "420"
 
 from collections.abc import Iterator
 from datetime import date, time
@@ -48,6 +52,27 @@ def mail_outbox(tmp_path: object, monkeypatch: pytest.MonkeyPatch) -> object:
     monkeypatch.setattr(settings, "smtp_host", "")
     monkeypatch.setattr(settings, "admin_alert_emails", "")
     return outbox
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "real_slot_limit: saving a campaign's patient list is capped by its free appointment slots",
+    )
+
+
+@pytest.fixture(autouse=True)
+def unlimited_selection_slots(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Saving a campaign's list (create, edit, the Admin's Change patients) takes no more
+    patients than free appointment slots. Most tests are about something else and set up no
+    slots, so the cap is lifted for them; tests marked `real_slot_limit` check the real rule.
+    Add Patients on a running campaign always uses the real capacity."""
+    if request.node.get_closest_marker("real_slot_limit") is None:
+        from app.api.routers import campaigns
+
+        monkeypatch.setattr(campaigns, "_selection_capacity", lambda db, campaign: 10**6)
 
 
 @pytest.fixture
@@ -132,7 +157,6 @@ def add_patient(db: Session, **overrides: object) -> Patient:
         "date_of_birth": date(1960, 5, 17),
         "zip_code": "10001",
         "contact_preference": ContactPreference.VOICE,
-        "voice_consent": True,
         "in_diabetes_program": True,
     }
     patient = Patient(**(values | overrides))

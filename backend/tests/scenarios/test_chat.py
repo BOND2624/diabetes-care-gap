@@ -22,9 +22,9 @@ from app.outreach.enums import (
 from app.outreach.models import (
     Appointment,
     CallOutcome,
+    CampaignMember,
     Conversation,
     OutreachAttempt,
-    Patient,
     PatientCareGap,
     WorklistItem,
 )
@@ -133,6 +133,18 @@ def test_a_clinical_question_reaches_the_worklist_before_the_chat_ends(
     assert "worklist" in ended["thread"]["why_not"].lower()
     listed = client.get(f"{API}/conversations", headers=coordinator_headers).json()
     assert listed["items"][0]["conversation_id"] == conversation_id
+
+    # Open Chat from that Worklist item: the person handling it continues the conversation...
+    url = f"{API}/chat/threads/{member_id(running)}"
+    from_item = {"worklist_item_id": item.worklist_item_id}
+    thread = client.get(url, params=from_item, headers=coordinator_headers).json()
+    assert thread["can_chat"] is True and thread["why_not"] is None
+    again = client.post(f"{url}/conversations", params=from_item, headers=coordinator_headers)
+    assert again.status_code == 201, again.text
+    assert again.json()["replies"]  # the agent speaks first
+    # ...and the item stays open until that person resolves it.
+    db.expire_all()
+    assert db.get(WorklistItem, item.worklist_item_id).status is not WorklistStatus.RESOLVED
 
 
 def add_slots(db: Session, plan: dict[int, tuple[int, ...]]) -> None:
@@ -269,6 +281,54 @@ def test_a_callback_without_a_time_is_chosen_from_free_call_times(
     assert called_at.strftime("%I:%M %p").lstrip("0") == chosen["value"]
 
 
+def _agent_words(reply: dict) -> str:
+    turns = reply["thread"]["conversations"][-1]["turns"]
+    return " ".join(turn["agent_utterance"] or "" for turn in turns).lower()
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        [],  # at the greeting: "Am I speaking with ...?"
+        ["yes this is me"],  # when asked for the date of birth
+    ],
+    ids=["at_the_greeting", "when_asked_for_the_date_of_birth"],
+)
+def test_a_patient_who_does_not_want_to_talk_is_offered_callback_times_without_the_date_of_birth(
+    client: TestClient,
+    db: Session,
+    coordinator_headers: Headers,
+    running: dict[str, object],
+    before: list[str],
+) -> None:
+    conversation_id = start(client, coordinator_headers, running)["conversation_id"]
+    for line in before:
+        say(client, coordinator_headers, conversation_id, line)
+    days = say(client, coordinator_headers, conversation_id, "I'm busy, I don't want to talk now")
+
+    # Straight to callback days from the agent's call calendar: no date of birth asked.
+    assert days["ended"] is False
+    assert days["replies"][0].startswith("Of course. I can call you back on: ")
+    assert [c["kind"] for c in days["choices"]] == ["call_date", "call_date"]
+    times = say(client, coordinator_headers, conversation_id, days["choices"][0]["value"])
+    assert times["choices"] and all(c["kind"] == "call_time" for c in times["choices"])
+    done = say(client, coordinator_headers, conversation_id, times["choices"][0]["value"])
+    assert done["ended"] is True
+    assert done["replies"][0].startswith("Thank you. We'll call you back on ")
+
+    # Nobody was verified, and the agent never said why it called.
+    spoken = _agent_words(done)
+    asked_for_dob = spoken.count("date of birth")
+    assert asked_for_dob == len(before)  # only the one asked before they said "not now"
+    for revealing in ("eye", "diabetes", "exam", "test", "appointment", "due for"):
+        assert revealing not in spoken, revealing
+    conversation = db.get(Conversation, conversation_id)
+    assert conversation.verification_passed_at is None
+    assert conversation.outcome_status is OutcomeStatus.CALLBACK_REQUESTED
+    [item] = db.scalars(select(WorklistItem)).all()
+    assert item.item_type is WorklistItemType.CALLBACK and item.callback_at is not None
+
+
 def test_a_callback_goes_in_the_agents_calendar_and_the_next_chat_is_that_callback(
     client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
 ) -> None:
@@ -289,19 +349,20 @@ def test_a_callback_goes_in_the_agents_calendar_and_the_next_chat_is_that_callba
     assert len(second["thread"]["conversations"]) == 2  # one thread per patient
 
 
-def test_opting_out_in_chat_withdraws_consent_everywhere(
+def test_opting_out_in_chat_closes_the_patient_so_nobody_contacts_them_again(
     client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
 ) -> None:
     conversation_id = start(client, coordinator_headers, running)["conversation_id"]
     reply = say(client, coordinator_headers, conversation_id, "stop calling me")
     assert reply["ended"] is True
-    patient = db.get(Patient, running["patient"].patient_id)  # type: ignore[attr-defined]
-    assert patient.voice_consent is False
+    member = db.get(CampaignMember, member_id(running))
+    db.refresh(member)
+    assert member.workflow_status is WorkflowStatus.CLOSED
     assert reply["thread"]["can_chat"] is False
     blocked = client.post(
         f"{API}/chat/threads/{member_id(running)}/conversations", headers=coordinator_headers
     )
-    assert blocked.status_code == 409 and blocked.json()["error"] == "no_voice_consent"
+    assert blocked.status_code == 409 and blocked.json()["error"] == "workflow_closed"
 
 
 def test_hanging_up_early_goes_back_to_the_retry_queue(
@@ -336,13 +397,49 @@ def test_a_chat_interrupted_by_a_restart_is_closed_when_its_thread_is_opened(
     assert thread["can_chat"] is True
 
 
-def test_staff_cannot_chat(
-    client: TestClient, staff_headers: Headers, running: dict[str, object]
+def test_staff_cannot_chat_without_an_open_item_assigned_to_them(
+    client: TestClient, db: Session, staff_headers: Headers, running: dict[str, object]
 ) -> None:
-    response = client.post(
-        f"{API}/chat/threads/{member_id(running)}/conversations", headers=staff_headers
+    url = f"{API}/chat/threads/{member_id(running)}"
+    assert client.post(f"{url}/conversations", headers=staff_headers).status_code == 403
+    assert client.get(url, headers=staff_headers).status_code == 403
+    # Nor the campaign's whole patient list.
+    listed = client.get(
+        f"{API}/chat/threads", params={"campaign_id": running["campaign_id"]}, headers=staff_headers
     )
-    assert response.status_code == 403
+    assert listed.status_code == 403
+
+
+def test_open_chat_from_the_worklist_lets_the_assigned_person_continue(
+    client: TestClient,
+    db: Session,
+    staff_headers: Headers,
+    staff_coordinator_headers: Headers,
+    running: dict[str, object],
+) -> None:
+    from app.core.security import decode_token
+    from app.outreach.worklist import create_item
+
+    staff_id = decode_token(staff_headers["Authorization"].split()[1])["sub"]
+    item = create_item(db, None, member_id(running), WorklistItemType.CALLBACK, "Call me Monday")
+    db.commit()
+    url = f"{API}/chat/threads/{member_id(running)}"
+
+    # A Staff Coordinator handles any open item: they may chat straight away.
+    assert client.get(url, headers=staff_coordinator_headers).status_code == 200
+    # Staff only once the item is theirs.
+    item.claimed_by = None
+    db.commit()
+    assert client.get(url, headers=staff_headers).status_code == 403
+    item.claimed_by = staff_id
+    db.commit()
+    assert client.get(url, headers=staff_headers).status_code == 200
+    started = start(client, staff_headers, running)
+    assert started["replies"]  # the agent speaks first, as on any call
+    # Once the item is resolved, the conversation is no longer theirs to continue.
+    item.status = WorklistStatus.RESOLVED
+    db.commit()
+    assert client.get(url, headers=staff_headers).status_code == 403
 
 
 # ---------------------------------------------------------------- the realtime voice agent

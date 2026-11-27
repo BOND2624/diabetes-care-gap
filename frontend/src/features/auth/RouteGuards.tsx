@@ -20,7 +20,9 @@ export function RequireAuth() {
 }
 
 /** Shows the page only when the signed-in role has the capability. */
-export function RequireCapability({ capability }: { capability: Capability }) {
+/** Shows the route when the user has the capability (with a list: any one of them). */
+export function RequireCapability({ capability }: { capability: Capability | readonly Capability[] }) {
   const user = useCurrentUser();
-  return can(user.role, capability) ? <Outlet /> : <ForbiddenPage />;
+  const needed: readonly Capability[] = typeof capability === "string" ? [capability] : capability;
+  return needed.some((one) => can(user.role, one)) ? <Outlet /> : <ForbiddenPage />;
 }
