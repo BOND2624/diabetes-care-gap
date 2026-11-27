@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -147,7 +147,7 @@ class AppointmentBook:
 
     def find_slots(
         self, care_gap: CareGap, *, now: datetime, time_of_day: TimeOfDay = TimeOfDay.ANY,
-        limit: int | None = None, zone: str | None = None,
+        limit: int | None = None, zone: str | None = None, through: date | None = None,
     ) -> list[AgentSlot]:
         db = self._session()
         service = appointments.service_for_gap_code(db, self._context.care_gap_code)
@@ -159,7 +159,8 @@ class AppointmentBook:
         with db.begin_nested():
             rows = appointments.list_slots(
                 db, None, SlotStatus.AVAILABLE,
-                from_date=max(start, appointments.first_bookable_day()), to_date=end,
+                from_date=max(start, appointments.first_bookable_day()),
+                to_date=max(end, through) if through else end,
                 service=service,
             )
         found = []

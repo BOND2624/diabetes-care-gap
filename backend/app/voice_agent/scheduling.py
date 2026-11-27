@@ -8,7 +8,7 @@ appointments live in Folder 1's tables, so the implementation is
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Protocol
 
 from app.voice_agent.domain import AppointmentSlot, CareGap, TimeOfDay
@@ -28,7 +28,11 @@ class AlreadyBookedError(SlotUnavailableError):
 
 class AppointmentScheduler(Protocol):
     def find_slots(self, care_gap: CareGap, *, now: datetime, time_of_day: TimeOfDay = TimeOfDay.ANY,
-                   limit: int | None = None, zone: str | None = None) -> list[AppointmentSlot]: ...
+                   limit: int | None = None, zone: str | None = None,
+                   through: date | None = None) -> list[AppointmentSlot]:
+        """Free slots in the campaign's days. `through`: the patient asked for a later day, so look up
+        to that day too (a visit may fall after the campaign's last calling day)."""
+        ...
     def release(self, slot_id: str, patient_token: str, call_id: str) -> None: ...
     def book(self, slot_id: str, patient_token: str, call_id: str, now: datetime) -> AppointmentSlot: ...
     def existing_appointment(self) -> AppointmentSlot | None:

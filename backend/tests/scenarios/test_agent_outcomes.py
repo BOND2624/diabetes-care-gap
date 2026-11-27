@@ -207,6 +207,35 @@ def test_appointment_books_the_slot_and_marks_the_care_gap_pending(
     assert result.workflow is WorkflowStatus.PAUSED and result.worklist == []
 
 
+def test_a_day_the_patient_asks_for_after_the_campaigns_last_day_is_offered_and_booked(
+    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
+) -> None:
+    """The campaign's dates are when the agent calls; the visit itself may be later. A free day
+    the patient names is offered, never called "fully booked"."""
+    from app.outreach.models import Campaign
+
+    slot = eye_slot(db)  # 10 January 2030
+    campaign = db.get(Campaign, running["campaign_id"])
+    campaign.end_date = date(2030, 1, 8)
+    db.commit()
+    result = chat(
+        client,
+        db,
+        coordinator_headers,
+        running,
+        [
+            [Tool("find_appointment_slots", {"date": "2030-01-10"})],
+            [Say("I have 10 in the morning on Thursday the 10th. Shall I book it?")],
+            [Tool("book_appointment", {"slot_id": slot.slot_id})],
+            [Say("You're all set. Bye!"), Tool("end_call")],
+        ],
+        [*VERIFIED, "can I come on the 10th of January?", "yes please"],
+    )
+    assert not any("fully booked" in line or "no open times" in line for line in result.replies)
+    [appointment] = result.appointments
+    assert appointment.slot_id == slot.slot_id
+
+
 # -------------------------------------------------------------------------------- callback
 def test_callback_goes_in_the_agents_calendar_at_the_time_asked_for(
     client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]

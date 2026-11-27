@@ -9,6 +9,7 @@ send, then its scripted reply (and a little voice audio). So the whole path runs
 from __future__ import annotations
 
 import base64
+import time
 from collections.abc import Iterator
 
 import pytest
@@ -21,6 +22,7 @@ from app.outreach.enums import AppRole
 from app.telephony.browser import BrowserMediaChannel
 from app.telephony.contract import CallClosed, PatientAudio
 from app.voice_agent.greeting_gate import IDENTITY_QUESTION
+from app.voice_agent.realtime import session as realtime_session
 from app.voice_agent.safety_messages import SafetyMessages
 from tests.conftest import add_user
 from tests.voice_agent.fakes import FakeRealtimeModel, Say, Tool
@@ -63,6 +65,12 @@ class ListeningModel(FakeRealtimeModel):
             self._events.put_nowait({"type": "response.output_audio.delta", "delta": VOICE})
 
 
+@pytest.fixture(autouse=True)
+def no_greeting_margin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The agent listens as soon as its (tiny) test greeting has played."""
+    monkeypatch.setattr(realtime_session, "_GREETING_MARGIN_SECONDS", 0.0)
+
+
 @pytest.fixture
 def model() -> Iterator[list[ListeningModel]]:
     made: list[ListeningModel] = []
@@ -70,8 +78,20 @@ def model() -> Iterator[list[ListeningModel]]:
     browser_call.use_connector_factory(None)
 
 
-def use_model(holder: list[ListeningModel], script: list[list]) -> ListeningModel:
-    fake = ListeningModel(script)
+class LongGreetingModel(ListeningModel):
+    """Its greeting comes with half a second of voice, so there is time to talk over it."""
+
+    def _emit(self, outputs: list) -> None:
+        if self._response_counter == 0:
+            half_second = base64.b64encode(bytes(24000)).decode()  # PCM16 at 24 kHz
+            self._events.put_nowait({"type": "response.output_audio.delta", "delta": half_second})
+        super()._emit(outputs)
+
+
+def use_model(
+    holder: list[ListeningModel], script: list[list], kind: type[ListeningModel] = ListeningModel
+) -> ListeningModel:
+    fake = kind(script)
     holder.append(fake)
     browser_call.use_connector_factory(lambda settings: fake.connector())
     return fake
@@ -82,8 +102,17 @@ def token(db: Session, role: AppRole = AppRole.CAMPAIGN_COORDINATOR) -> str:
     return create_token(user.user_id, user.role.value)
 
 
-def call(client: TestClient, start: dict, lines: list[str], *, hang_up: bool = True) -> list[dict]:
-    """Starts a call, says each line, then hangs up; returns every message the page received."""
+def call(
+    client: TestClient,
+    start: dict,
+    lines: list[str],
+    *,
+    hang_up: bool = True,
+    over_the_greeting: tuple[str, ...] = (),
+    greeting_plays: float = 0.2,
+) -> list[dict]:
+    """Starts a call, waits for the agent's greeting as a person would, says each line, then hangs
+    up; returns every message the page received. `over_the_greeting`: said before the greeting."""
     received: list[dict] = []
     with client.websocket_connect(SOCKET) as socket:
         socket.send_json({"type": "start", **start})
@@ -91,6 +120,14 @@ def call(client: TestClient, start: dict, lines: list[str], *, hang_up: bool = T
         received.append(first)
         if first["type"] == "error":
             return received
+        for line in over_the_greeting:
+            socket.send_json(spoken(line))
+        while True:  # the greeting
+            message = socket.receive_json()
+            received.append(message)
+            if message["type"] == "transcript" and message["speaker"] == "agent":
+                break
+        time.sleep(greeting_plays)  # it finishes playing
         for line in lines:
             socket.send_json(spoken(line))
         if hang_up:
@@ -202,6 +239,29 @@ def test_the_agent_hears_the_patient_answers_out_loud_and_the_page_gets_a_summar
 
     ended = messages[-1]
     assert ended["type"] == "ended" and ended["summary"]["verified"] is True
+
+
+def test_talking_before_the_greeting_never_skips_it(
+    client: TestClient, db: Session, model: list
+) -> None:
+    """The patient says something as the call connects: the greeting is still said first, in
+    full, and what was said over it never reaches the model (so it can't jump to the date of
+    birth)."""
+    fake = use_model(model, [[Say(IDENTITY_QUESTION)]], LongGreetingModel)
+    messages = call(
+        client,
+        {**PATIENT, "token": token(db)},
+        ["yes this is Alex"],
+        over_the_greeting=("hello? hello?",),
+        greeting_plays=0.8,
+    )
+    lines = transcript(messages)
+    heard = [e for e in fake.sent if e["type"] == "input_audio_buffer.append"]
+    assert [base64.b64decode(e["audio"]).decode() for e in heard] == ["yes this is Alex"]
+    agent = [text for speaker, text in lines if speaker == "agent"]
+    assert agent[0] == "(fixed line)"  # the approved greeting, first
+    assert ("patient", "hello? hello?") not in lines
+    assert agent.index(IDENTITY_QUESTION) > 0
 
 
 def test_the_code_answers_a_busy_patient_on_a_browser_call_too(

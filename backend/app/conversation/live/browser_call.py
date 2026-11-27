@@ -82,6 +82,7 @@ class TestAppointmentBook:
         time_of_day: TimeOfDay = TimeOfDay.ANY,
         limit: int | None = None,
         zone: str | None = None,
+        through: date | None = None,
     ) -> list[AppointmentSlot]:
         free = sorted(
             (

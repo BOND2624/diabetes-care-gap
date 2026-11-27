@@ -707,8 +707,12 @@ class CallToolkit:
         if existing:
             return existing
         now = self._clock()
+        asked = sorted({day for day in (_parse_day(text) for text in [date, *(dates or [])]) if day})
+        # A day the patient names is looked up even after the campaign's last day: the visit can be
+        # later than the calls. Without one, the offers stay inside the campaign's days.
+        through = asked[-1] if asked else None
         slots = self._scheduler.find_slots(self._care_gap, now=now, time_of_day=TimeOfDay.ANY,
-                                           limit=_ALL_SLOTS, zone=self._zone_name)
+                                           limit=_ALL_SLOTS, zone=self._zone_name, through=through)
         by_day: dict[date_type, list[AppointmentSlot]] = {}
         for slot in slots:
             by_day.setdefault(slot.local_start(self._zone_name).date(), []).append(slot)
@@ -716,7 +720,6 @@ class CallToolkit:
             self.choices = []
             return self._no_slots()
         open_days = list(by_day)
-        asked = sorted({day for day in (_parse_day(text) for text in [date, *(dates or [])]) if day})
         if not asked:
             return self._offer_days(open_days[:_DATES_OFFERED], by_day)
         open_asked = [day for day in asked if day in by_day]

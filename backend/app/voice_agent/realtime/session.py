@@ -17,12 +17,21 @@ starts on its own are cancelled, and multiple text blocks in one response are jo
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
 import logging
 import re
 import time
 
-from app.telephony.contract import CallClosed, MediaChannel, Modality, PatientAudio, PatientText
+from app.telephony.contract import (
+    AudioFormat,
+    CallClosed,
+    MediaChannel,
+    Modality,
+    PatientAudio,
+    PatientText,
+)
 from app.voice_agent.call_record import CallRecord
 from app.voice_agent.domain import Disposition, EscalationReason, Speaker
 from app.voice_agent.evidence import meaningful_words
@@ -51,6 +60,9 @@ _MIN_WORDS_FOR_REPEAT = 3
 _EXPECTED_ERROR_CODES = {"response_cancel_not_active", "conversation_already_has_active_response"}
 # Code answered the caller (not a safety override): the model is told what was said and carries on.
 _CALL_SYSTEM_KINDS = {InterventionKind.GREETING, InterventionKind.CONDUCT}
+# Audio calls: bytes of agent audio per second of playback, to know when the greeting has been heard.
+_AUDIO_BYTES_PER_SECOND = {AudioFormat.PCMU_8K: 8000, AudioFormat.PCM16_24K: 48000}
+_GREETING_MARGIN_SECONDS = 0.3
 
 # A farewell that ends the call. Stricter than the toolkit's goodbye check: "let me take care of this"
 # or "have a good one" mid-sentence must not hang up on the patient.
@@ -101,6 +113,12 @@ class RealtimeAgentSession:
         self._said_goodbye = False                 # the agent said farewell in this response (the call ends)
         self._spoke_since_patient = True            # text calls: has the agent said anything since the patient?
         self._nudges = 0
+        # Audio calls: the greeting is always heard in full first. Until it has finished playing, the patient's
+        # audio is not passed on, so talking over it can't cut it off or skip it (as on a phone line).
+        self._greeting_done = channel.modality != Modality.AUDIO
+        self._greeting_audio_seconds = 0.0
+        self._greeting_started: float | None = None
+        self._listening_from = 0.0
 
     # ------------------------------------------------------------------ lifecycle
     async def run(self) -> None:
@@ -145,6 +163,8 @@ class RealtimeAgentSession:
             if self._finished:
                 continue
             if isinstance(event, PatientAudio):
+                if not self._hears_patient():
+                    continue  # the greeting is still playing
                 await self._model.send(protocol.append_audio(event.payload))
             elif isinstance(event, PatientText):
                 await self._on_patient_text(event.text)
@@ -251,7 +271,30 @@ class RealtimeAgentSession:
         self._requested_responses = max(0, self._requested_responses - 1)
         self._response_active = True   # audio mode: the server starts responses itself when the patient stops talking
 
+    def _hears_patient(self) -> bool:
+        return self._greeting_done and time.monotonic() >= self._listening_from
+
+    def _count_greeting_audio(self, payload: str) -> None:
+        if self._greeting_done:
+            return
+        if self._greeting_started is None:
+            self._greeting_started = time.monotonic()
+        try:
+            size = len(base64.b64decode(payload))
+        except (binascii.Error, ValueError):
+            return
+        self._greeting_audio_seconds += size / _AUDIO_BYTES_PER_SECOND.get(self._channel.audio_format, 8000)
+
+    def _greeting_finished(self) -> None:
+        """The greeting response is done: listen once its audio has finished playing."""
+        if self._greeting_done:
+            return
+        self._greeting_done = True
+        started = self._greeting_started or time.monotonic()
+        self._listening_from = started + self._greeting_audio_seconds + _GREETING_MARGIN_SECONDS
+
     async def _on_agent_audio(self, payload: str) -> None:
+        self._count_greeting_audio(payload)
         if self._suppressing:
             return
         self._record_latency()
@@ -325,6 +368,7 @@ class RealtimeAgentSession:
 
     async def _on_response_done(self, event: dict) -> None:
         self._response_active = False
+        self._greeting_finished()
         self._agent_text = ""
         usage = (event.get("response") or {}).get("usage")
         if usage:
