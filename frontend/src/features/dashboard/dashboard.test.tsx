@@ -135,6 +135,7 @@ describe("Dashboard and navigation", () => {
       "Worklist",
       "Appointments",
       "Chat",
+      "Browser call",
       "Users",
       "Permissions",
       "Audit log",

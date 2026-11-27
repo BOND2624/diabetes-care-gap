@@ -9,7 +9,8 @@ export default defineConfig({
   server: {
     // In dev, calls to /api/v1 go to the FastAPI backend, which serves them at the same path.
     // API_PROXY_TARGET points at a backend on another port, e.g. when 8000 is already in use.
-    proxy: { "/api": { target: env.API_PROXY_TARGET ?? "http://localhost:8000" } },
+    // ws: browser calls stream audio over a WebSocket at /api/v1/browser-call/ws.
+    proxy: { "/api": { target: env.API_PROXY_TARGET ?? "http://localhost:8000", ws: true } },
   },
   test: {
     environment: "jsdom",

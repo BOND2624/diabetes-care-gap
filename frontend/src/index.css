@@ -1187,3 +1187,25 @@ tr.row-disabled input { cursor: not-allowed; }
 .slot-cell .slot-block + .slot-block { margin-top: 0.25rem; }
 .view-switch { display: inline-flex; gap: 0.25rem; align-self: flex-end; }
 .slot-day-selected { box-shadow: inset 0 -3px 0 var(--teal-700); }
+
+/* Browser call: the call controls on the left, live captions on the right. */
+.call-layout { display: grid; grid-template-columns: minmax(280px, 360px) 1fr; gap: 1rem; align-items: start; }
+.call-panel form { display: grid; gap: 0.75rem; margin-bottom: 1rem; }
+.call-panel h2, .call-captions h2 { margin-top: 0; }
+.call-status { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin: 0.75rem 0; }
+.call-dot { width: 0.65rem; height: 0.65rem; border-radius: 50%; background: var(--slate-300, #cbd5e1); }
+.call-dot-connecting, .call-dot-ending { background: #f59e0b; }
+.call-dot-live { background: #16a34a; box-shadow: 0 0 0 4px rgba(22, 163, 74, 0.18); }
+.call-dot-error { background: #dc2626; }
+.call-meter { height: 0.45rem; border-radius: var(--radius-pill); background: var(--slate-100); overflow: hidden; margin-bottom: 0.75rem; }
+.call-meter span { display: block; height: 100%; background: linear-gradient(90deg, var(--blue-600), var(--teal-600)); transition: width 120ms linear; }
+.call-captions { min-height: 22rem; }
+.call-caption-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; max-height: 32rem; overflow-y: auto; }
+.call-caption { display: grid; gap: 0.15rem; padding: 0.55rem 0.75rem; border-radius: 0.6rem; background: var(--slate-100); }
+.call-caption-agent { background: rgba(29, 111, 224, 0.08); }
+.call-caption-system { background: transparent; border: 1px dashed var(--border); font-size: 0.85rem; }
+.call-caption-speaker { font-size: 0.75rem; font-weight: 650; color: var(--slate-500); text-transform: uppercase; letter-spacing: 0.04em; }
+.call-summary { display: grid; grid-template-columns: max-content 1fr; gap: 0.35rem 1rem; margin: 0 0 0.75rem; }
+.call-summary dt { font-weight: 650; color: var(--slate-700); }
+.call-summary dd { margin: 0; }
+@media (max-width: 860px) { .call-layout { grid-template-columns: 1fr; } }

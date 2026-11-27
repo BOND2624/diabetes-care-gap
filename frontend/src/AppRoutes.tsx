@@ -13,6 +13,7 @@ import { RequireAuth, RequireCapability } from "./features/auth/RouteGuards";
 import { CampaignDetailPage } from "./features/campaigns/CampaignDetailPage";
 import { CampaignFormPage } from "./features/campaigns/CampaignFormPage";
 import { CampaignsPage } from "./features/campaigns/CampaignsPage";
+import { BrowserCallPage } from "./features/browserCall/BrowserCallPage";
 import { ChatPage } from "./features/chat/ChatPage";
 import { ConversationDetailPage } from "./features/conversations/ConversationDetailPage";
 import { ConversationsPage } from "./features/conversations/ConversationsPage";
@@ -70,6 +71,10 @@ export function AppRoutes() {
             <Route path="/chat" element={<ChatPage />} />
             {/* The Patient call page became Chat (persistent threads, saved message by message). */}
             <Route path="/patient-call" element={<Navigate to="/chat" replace />} />
+          </Route>
+          {/* Browser calls: only people who run campaigns (the server checks the same). */}
+          <Route element={<RequireCapability capability="runCampaigns" />}>
+            <Route path="/chat/call" element={<BrowserCallPage />} />
           </Route>
 
           <Route element={<RequireCapability capability="manageUsers" />}>

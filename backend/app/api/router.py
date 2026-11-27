@@ -8,6 +8,7 @@ from app.api.routers import (
     appointments,
     audit,
     auth,
+    browser_call,
     campaigns,
     chat,
     dashboard,
@@ -42,6 +43,7 @@ for area in (
     appointments,
     dashboard,
     chat,
+    browser_call,
 ):
     api_router.include_router(
         area.router,

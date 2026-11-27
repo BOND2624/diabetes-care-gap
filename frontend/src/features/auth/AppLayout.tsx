@@ -11,6 +11,8 @@ interface NavItem {
   label: string;
   capability: Capability;
   icon: IconName;
+  /** Active only on this exact page, not on the pages under it. */
+  end?: boolean;
 }
 
 /**
@@ -26,7 +28,9 @@ const WORK_ITEMS: NavItem[] = [
   { to: "/appointments", label: "Appointments", capability: "viewAppointments", icon: "appointments" },
   // Talk to the voice agent as a campaign's patient, one thread per patient. Every message goes
   // through the same agent and records as a call, so the other screens update as it goes.
-  { to: "/chat", label: "Chat", capability: "runCampaigns", icon: "chat" },
+  { to: "/chat", label: "Chat", capability: "runCampaigns", icon: "chat", end: true },
+  // The same agent, out loud: a test patient talks to it through the microphone (nothing saved).
+  { to: "/chat/call", label: "Browser call", capability: "runCampaigns", icon: "phone" },
 ];
 
 /** Then the Admin's set-up: who can sign in, what they may do, what they did, the rules. */
@@ -41,7 +45,7 @@ function NavItems({ items, onNavigate }: { items: NavItem[]; onNavigate: () => v
   return items.map((item) => (
     <li key={item.to}>
       {/* The icon is aria-hidden and has no text, so the link's name stays exactly the label. */}
-      <NavLink to={item.to} onClick={onNavigate}>
+      <NavLink to={item.to} end={item.end} onClick={onNavigate}>
         <Icon name={item.icon} />
         <span>{item.label}</span>
       </NavLink>
