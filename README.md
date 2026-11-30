@@ -38,9 +38,9 @@ All patients in the app are made-up test data.
    the eligible patients they propose to call.
 2. The **Admin** reviews it, can change which patients are called, and **approves** it (or rejects
    it with a reason). The campaign is now **Running**.
-3. The **voice agent** talks to each patient: on the **Chat** page (typed, saved like a real
-   call), out loud on the **Browser call** page (a test patient, nothing saved), and through the
-   scheduled calling job (simulated dialer). It verifies identity, explains the care gap, offers
+3. The **voice agent** talks to each patient: on the **Chat** page (typed), out loud on the
+   **Browser call** page (both saved like a real call), and through the scheduled calling job
+   (simulated dialer). It verifies identity, explains the care gap, offers
    free days and times, and books only what the patient confirms.
 4. Anything that needs a person becomes a **Worklist** item, **assigned automatically** to the
    right person, who starts it, helps the patient and resolves it with a note.
@@ -127,14 +127,18 @@ You type as the patient; the agent answers exactly as on a phone call, and every
   system now** shows what was recorded.
 
 ### Browser call (Campaign Coordinator, Admin)
-Talk to the realtime voice agent **out loud** from the browser. Enter a test patient's first
-name, date of birth and care item, press **Start call**, and speak into the microphone. The
-agent answers in its own voice; live captions show exactly what it heard. You can hang up at any
-time, and the call ends with a summary (outcome, booked visit, hand-off).
-- It runs the same agent as a real call: prompt, code-checked tools, safety monitor, greeting
-  and conduct gates.
-- **Standalone for now**: the appointment book is in memory and nothing is saved to campaigns,
-  conversations or the Worklist.
+The voice agent calls a campaign patient **out loud** through the browser, and you answer as the
+patient. Choose a running campaign and a patient (the same list as the Chat; patients who can't be
+called now are greyed out), press **Start call**, and speak into the microphone. The agent
+answers in its own voice; live captions show exactly what it heard. You can hang up at any time.
+- It is the Chat's conversation, out loud: the same agent, the same decisions (prompt,
+  code-checked tools, safety monitor, greeting and conduct gates), and the same records. The
+  date of birth is checked against the patient's file, visits are booked in the real slots, and
+  outcomes, Worklist items, callbacks and the Admin email are saved exactly as after a chat.
+- It is saved as it goes, so other screens follow it live. At the end it shows the saved
+  outcome and the next step, with a link to the conversation.
+- A patient on a browser call can't be opened in the Chat at the same time (and the other way
+  round).
 - Needs the backend with the Azure realtime settings (section 7) and a browser with a
   microphone. It does not run with the offline mock data.
 
@@ -190,9 +194,13 @@ Two engines answer calls and chats (`AGENT_ENGINE`):
 
 | Engine | What it is | Used by |
 |---|---|---|
-| `scripted` | The approved-script agent in `backend/app/conversation`: deterministic, offline | Chat (default without Azure), the calling job, the demo data |
-| `realtime` | The Azure OpenAI realtime agent in `backend/app/voice_agent`: a prompt plus tools the code checks | Chat (when Azure is set up), Browser call (always) |
-| `auto` | `realtime` when the Azure realtime settings are present, otherwise `scripted` | default |
+| `scripted` | The approved-script agent in `backend/app/conversation`: deterministic, offline | Chat (without Azure), the calling job, the demo data |
+| `realtime` | The LLM agent in `backend/app/voice_agent`: a prompt plus tools the code checks | Chat on the **chat model** (`AZURE_OPENAI_CHAT_DEPLOYMENT`, e.g. gpt-4.1-mini); Browser call (always) on the **realtime model** (`AZURE_OPENAI_REALTIME_DEPLOYMENT`, e.g. gpt-realtime-mini) |
+| `auto` | `realtime` when the Azure endpoint, key and a deployment are set, otherwise `scripted` | default |
+
+The Chat and the Browser call run the same agent session; for the Chat a small adapter
+(`voice_agent/realtime/chat_completions.py`) answers it from the chat-completions API instead of
+the realtime one. The greeting and the code's fixed lines are never sent to a model.
 
 The agent follows **38 scenarios** (34 core ones plus four added: refuses a date of birth, "is
 this a scam?", cancel or move a visit, abusive language). Each has a fixed line where wording
@@ -270,7 +278,9 @@ Main settings in `backend/.env` (`.env.example` lists and explains all of them):
 | `DATABASE_URL` | `sqlite:///./dev.db` locally, PostgreSQL on Azure |
 | `TOKEN_SECRET` | Required outside `ENVIRONMENT=local` |
 | `AGENT_ENGINE` | `auto`, `scripted` or `realtime` (section 4) |
-| `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_REALTIME_DEPLOYMENT` | The realtime agent (Chat and Browser call) |
+| `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY` | The Azure OpenAI resource for both agents |
+| `AZURE_OPENAI_CHAT_DEPLOYMENT` | The Chat's model (default `gpt-4.1-mini`) |
+| `AZURE_OPENAI_REALTIME_DEPLOYMENT` | The Browser call's voice model (e.g. `gpt-realtime-mini`) |
 | `REALTIME_VOICE`, `REALTIME_TURN_DETECTION`, `REALTIME_VAD_EAGERNESS`, … | How the realtime agent listens and speaks |
 | `MAX_CALL_SECONDS`, `CALL_WARNING_SECONDS` | The time limit and warning (600 and 420) |
 | `DAILY_CALLS_AT`, `NIGHTLY_CLOSURE_AT` | When the scheduled jobs run |
@@ -305,7 +315,8 @@ limit is always 10 minutes whatever `.env` says.
    one.
 3. **Chat**: pick a patient, confirm identity, book a visit with **Confirm Booking**; check
    **Appointments**. Start another chat and say "call me later"; check the **Agent Call Schedule**.
-4. **Browser call** (with Azure set up): start a call as a test patient and book a visit out loud.
+4. **Browser call** (with Azure set up): choose a campaign and patient, book a visit out loud,
+   then open the saved conversation and check **Appointments**.
 5. Time limit: with the short limit above, keep chatting past it, pick a callback time, then open
    the newest file in `backend/outbox/` and **Audit log → email.admin_alert**.
 6. As `coordinator@example.com` or `outreach@example.com`: **Worklist → Start Work → Resolve**,
@@ -315,12 +326,12 @@ limit is always 10 minutes whatever `.env` says.
 
 ## 9. Known limits
 
-- **Browser call is standalone**: it does not write to campaigns, conversations or the Worklist yet.
 - **No phone line yet**: the scheduled calling job uses a simulated dialer; there is no inbound
   line, so a patient cannot call back (scenario 32). `backend/app/telephony` holds the
   media-channel contract a phone line would plug into.
-- **The realtime agent needs Azure**: an Azure OpenAI realtime deployment with quota; without it
-  Chat uses the scripted agent and Browser call cannot start.
+- **The LLM agent needs Azure**: a chat deployment for the Chat and a realtime deployment with
+  quota for the Browser call. Without them the Chat uses the scripted agent and Browser call
+  cannot start.
 - **Email** is saved to the outbox until mail settings are added.
 - **English only**: other languages get a hand-off to a care navigator.
 

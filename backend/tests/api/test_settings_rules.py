@@ -83,5 +83,6 @@ def test_health_reports_database_and_mock_services(
 ) -> None:
     health = client.get(f"{API}/settings/health", headers=admin_headers).json()
     assert health[0] == {"service": "Database", "status": "healthy"}
-    assert health[1]["service"] == "Realtime voice agent (Azure OpenAI)"
-    assert health[1]["status"] in {"configured", "not_configured"}
+    assert health[1]["service"] == "Chat agent (Azure OpenAI chat model)"
+    assert health[2]["service"] == "Browser call voice agent (Azure OpenAI realtime)"
+    assert {health[1]["status"], health[2]["status"]} <= {"configured", "not_configured"}

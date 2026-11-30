@@ -34,9 +34,14 @@ class Settings(BaseSettings):
     # --- Voice agent (brought over from the voice-agent project) -------------------------------
     # Which conversation engine answers calls and chats:
     #   scripted  the approved-script orchestrator in app/conversation (offline, deterministic)
-    #   realtime  the Azure OpenAI realtime agent in app/voice_agent (prompt + code-checked tools)
-    #   auto      realtime when its AZURE_OPENAI_* realtime values are set, otherwise scripted
+    #   realtime  the LLM agent in app/voice_agent (prompt + code-checked tools), on the chat model
+    #             (AZURE_OPENAI_CHAT_DEPLOYMENT) for the Chat
+    #   auto      realtime when the Azure OpenAI endpoint, key and a deployment are set
     agent_engine: Literal["auto", "scripted", "realtime"] = "auto"
+    # The Chat's model (text): a chat-completions deployment, e.g. gpt-4.1-mini. Empty: the Chat
+    # uses the realtime deployment in text mode instead.
+    azure_openai_chat_deployment: str = "gpt-4.1-mini"
+    # The Browser call's model (speech to speech), e.g. a gpt-realtime-mini deployment.
     azure_openai_realtime_deployment: str = ""
     azure_openai_realtime_url: str = ""  # optional full wss:// URL instead of endpoint + deployment
     realtime_voice: str = "marin"

@@ -13,10 +13,9 @@ import {
 
 export type CallPhase = "idle" | "connecting" | "live" | "ending" | "ended" | "error";
 
-export interface TestPatient {
-  first_name: string;
-  date_of_birth: string;
-  care_gap_code: string;
+/** Who the agent calls: a patient in a running campaign (the same list as the Chat). */
+export interface CallTarget {
+  campaign_member_id: string;
 }
 
 export interface Caption {
@@ -25,18 +24,23 @@ export interface Caption {
 }
 
 export interface CallSummary {
+  /** The conversation the call was saved as (Conversations page). */
+  conversation_id: string;
   verified: boolean;
   outcome: string;
+  /** The outcome as saved on the conversation, e.g. appointment_scheduled. */
+  outcome_status: string | null;
+  next_action: string;
   appointment: string | null;
   callback: string | null;
   escalations: string[];
   barriers: string[];
   safety_interventions: string[];
-  summary: string;
+  summary: string | null;
 }
 
 type ServerMessage =
-  | { type: "started"; max_call_seconds: number }
+  | { type: "started"; conversation_id: string; max_call_seconds: number }
   | { type: "error"; message: string }
   | { type: "audio"; audio: string }
   | { type: "clear" }
@@ -68,7 +72,7 @@ function apiBase(): string {
 }
 
 /**
- * One browser call to the voice agent: the microphone goes to the agent as 24 kHz PCM, the agent's
+ * One browser call from the voice agent to a campaign patient, saved like a chat: the microphone goes to the agent as 24 kHz PCM, the agent's
  * voice is played back as it arrives, and its playback stops the moment the patient starts talking
  * (the server sends "clear"). Captions are what the agent heard and said.
  */
@@ -83,6 +87,7 @@ export function useBrowserCall() {
   const [agentSpeaking, setAgentSpeaking] = useState(false);
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [maxSeconds, setMaxSeconds] = useState(600);
+  const [conversationId, setConversationId] = useState<string | null>(null);
   const line = useRef<Line>({
     socket: null,
     context: null,
@@ -181,6 +186,7 @@ export function useBrowserCall() {
       switch (message.type) {
         case "started":
           line.current.live = true;
+          setConversationId(message.conversation_id);
           setMaxSeconds(message.max_call_seconds);
           setStartedAt(Date.now());
           setPhase("live");
@@ -219,8 +225,9 @@ export function useBrowserCall() {
   );
 
   const start = useCallback(
-    async (patient: TestPatient) => {
+    async (target: CallTarget) => {
       setError(null);
+      setConversationId(null);
       setCaptions([]);
       setSummary(null);
       setTransferred(false);
@@ -265,7 +272,7 @@ export function useBrowserCall() {
         settled: false,
       });
       setMuted(false);
-      socket.onopen = () => socket.send(JSON.stringify({ type: "start", token: getAuthToken(), ...patient }));
+      socket.onopen = () => socket.send(JSON.stringify({ type: "start", token: getAuthToken(), ...target }));
       socket.onmessage = (event: MessageEvent<string>) => onMessage(JSON.parse(event.data) as ServerMessage);
       socket.onerror = () => {
         setError("The call could not reach the server. Check that the backend is running.");
@@ -314,6 +321,7 @@ export function useBrowserCall() {
     agentSpeaking,
     startedAt,
     maxSeconds,
+    conversationId,
     start,
     hangUp,
     toggleMute,

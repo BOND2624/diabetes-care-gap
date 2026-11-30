@@ -64,23 +64,35 @@ and the scheduler reads that log, so a restart never repeats a run.
 
 ## The voice agent
 
-`AGENT_ENGINE` picks the engine for Chat: `scripted` (offline), `realtime` (Azure OpenAI
-realtime) or `auto` (realtime when `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY` and
-`AZURE_OPENAI_REALTIME_DEPLOYMENT` are set). The calling job always uses the scripted agent and a
-simulated dialer. The scenarios the agent follows, and the test for each, are in
-[docs/agent-scenarios.md](docs/agent-scenarios.md).
+`AGENT_ENGINE` picks the engine for Chat: `scripted` (offline), `realtime` (the LLM agent) or
+`auto` (the LLM agent when `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY` and a deployment are
+set). The two lines use different models of the same agent session:
+
+| Line | Model | Setting |
+|---|---|---|
+| Chat (text) | chat completions, e.g. gpt-4.1-mini, through `voice_agent/realtime/chat_completions.py` (an adapter that answers the session's realtime events; the greeting and fixed lines never go to the model) | `AZURE_OPENAI_CHAT_DEPLOYMENT` (falls back to the realtime model in text mode when empty) |
+| Browser call (voice) | realtime speech to speech, e.g. gpt-realtime-mini | `AZURE_OPENAI_REALTIME_DEPLOYMENT` |
+
+The calling job always uses the scripted agent and a simulated dialer. The scenarios the agent
+follows, and the test for each, are in [docs/agent-scenarios.md](docs/agent-scenarios.md).
 
 ### Browser call (`/api/v1/browser-call/ws`)
-A WebSocket that runs the realtime agent against a test patient, out loud, with nothing saved
-(`app/conversation/live/browser_call.py`, an in-memory appointment book).
+A WebSocket on which the realtime agent calls a campaign patient out loud. It is a real
+conversation, opened and recorded by the same code as a chat (`conversation/live/service.py`
+`open_voice_call` / `sync_voice_call` / `finish_voice_call`, the `RealtimeEngine` on the browser's
+audio line): same call rules, identity checked against the patient's file, real slots, outcomes,
+Worklist items, callbacks and the Admin email. Progress is saved every second; the outcome when it
+ends. While it runs, the Chat can't open the same patient.
 
-1. The page sends `{"type": "start", "token", "first_name", "date_of_birth", "care_gap_code"}`.
-   The sign-in token travels in this first message, never in the URL; the user needs the
-   *run campaigns* permission.
-2. The server answers `{"type": "started"}` or `{"type": "error", "message"}`.
+1. The page sends `{"type": "start", "token", "campaign_member_id"}`. The sign-in token travels in
+   this first message, never in the URL; the user needs the *run campaigns* permission, and the
+   patient must be callable now (the Chat's rules).
+2. The server answers `{"type": "started", "conversation_id", "max_call_seconds"}` or
+   `{"type": "error", "message"}`.
 3. Audio both ways as base64 PCM16 at 24 kHz (`{"type": "audio"}`), plus `clear` (the patient
    started talking), `transcript` lines for the captions, and `hang_up` / `transfer`.
-4. At the end: `{"type": "ended", "transferred", "summary"}`.
+4. At the end: `{"type": "ended", "transferred", "summary"}` with the saved outcome, the next
+   step and the `conversation_id`.
 
 ## API
 

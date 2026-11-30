@@ -56,10 +56,11 @@ from app.outreach.models import (
 )
 from app.outreach.outcomes import NewOutcome, record_outcomes
 from app.outreach.pack import load_pack
-from app.voice_agent.config import agent_settings, realtime_settings
+from app.voice_agent.config import agent_settings, chat_model_settings, realtime_settings
 
 MAX_MESSAGE_LENGTH = 1000
 IN_CONVERSATION = "in_conversation"
+BROWSER_CALL = "browser_call"
 AGENT_CALLED_BACK = "The voice agent called back (chat) at the patient's request."
 DROPPED_SUMMARY = "The conversation was interrupted (the server restarted) before it finished."
 
@@ -72,6 +73,8 @@ BLOCK_MESSAGES = {
     "resolve it (with 'Call this patient again') to talk again.",
     "paused": "The patient is paused in this campaign (e.g. a visit is booked).",
     "no_open_care_gap": "The patient has no open care gap this campaign is about.",
+    "in_another_conversation": "This patient is in a conversation on another screen (Chat or "
+    "Browser call). End it there first.",
 }
 
 # Engine factory hook: tests plug in a realtime engine with a fake model.
@@ -110,7 +113,9 @@ def live_call_for_member(campaign_member_id: str) -> LiveCall | None:
 def engine_name() -> str:
     settings = get_settings()
     if settings.agent_engine == "auto":
-        return "realtime" if realtime_settings(settings).is_configured else "scripted"
+        configured = (chat_model_settings(settings).is_configured
+                      or realtime_settings(settings).is_configured)
+        return "realtime" if configured else "scripted"
     return settings.agent_engine
 
 
@@ -200,7 +205,29 @@ def start(
     with _registry:
         existing = live_call_for_member(campaign_member_id)
     if existing is not None:
+        if existing.channel != channel:
+            raise _busy_elsewhere()
         return existing.context.conversation_id, Exchange(), False
+    call = _open(db, actor_id, campaign_member_id, channel, handover,
+                 lambda context, prior: _build_engine(db, context, prior))
+    exchange = call.engine.start(db)
+    _after_exchange(db, actor_id, call, exchange)
+    if not exchange.ended:
+        with _registry:
+            _calls[call.context.conversation_id] = call
+    return call.context.conversation_id, exchange, True
+
+
+def _open(
+    db: Session,
+    actor_id: str | None,
+    campaign_member_id: str,
+    channel: str,
+    handover: bool,
+    build: Callable[[LiveCallContext, int], ConversationEngine],
+) -> LiveCall:
+    """The checks and records every live conversation starts with, whatever the line: the patient
+    may be called, an outreach attempt and a conversation row, the patient marked as talking."""
     close_orphans(db, campaign_member_id)
     member, campaign, patient = load_member(db, campaign_member_id)
     reason = block_reason(db, campaign, member, handover)
@@ -231,22 +258,49 @@ def start(
         campaign_dates=(campaign.start_date, campaign.end_date),
         timezone=agent_settings().timezone,
     )
-    engine = _build_engine(db, context, prior or 0)
+    engine = build(context, prior or 0)
     conversation.channel = channel
     conversation.agent_engine = engine.name
     member.member_status = IN_CONVERSATION
     stamp(member, actor_id)
     log_audit(db, actor_id, f"{channel}.start", "conversation", conversation.conversation_id,
               f"{engine.name} agent")
-    call = LiveCall(context, engine,
+    return LiveCall(context, engine,
                     CallRecorder(attempt.attempt_id, conversation.conversation_id,
                                  gap.care_gap_id, live=True), channel)
-    exchange = engine.start(db)
-    _after_exchange(db, actor_id, call, exchange)
-    if not exchange.ended:
-        with _registry:
-            _calls[conversation.conversation_id] = call
-    return conversation.conversation_id, exchange, True
+
+
+# ---------------------------------------------------------------------- a voice call
+def _busy_elsewhere() -> ApiError:
+    return ApiError(409, "in_another_conversation", BLOCK_MESSAGES["in_another_conversation"])
+
+
+def open_voice_call(
+    db: Session,
+    actor_id: str | None,
+    campaign_member_id: str,
+    build: Callable[[LiveCallContext, int], ConversationEngine],
+) -> LiveCall:
+    """A Browser call: the same checks and records as a chat, then the call runs on its own line
+    (the caller saves progress with `sync_voice_call` and ends with `finish_voice_call`)."""
+    with _registry:
+        if live_call_for_member(campaign_member_id) is not None:
+            raise _busy_elsewhere()
+    call = _open(db, actor_id, campaign_member_id, BROWSER_CALL, False, build)
+    with _registry:
+        _calls[call.context.conversation_id] = call
+    return call
+
+
+def sync_voice_call(db: Session, call: LiveCall) -> None:
+    """Saves what has been said and decided so far, so the other screens follow the call live."""
+    call.engine.catch_up()  # type: ignore[attr-defined]
+    call.recorder.sync(db, call.engine.progress())
+
+
+def finish_voice_call(db: Session, actor_id: str | None, call: LiveCall) -> None:
+    sync_voice_call(db, call)
+    _finish(db, actor_id, call)
 
 
 def say(db: Session, actor_id: str | None, conversation_id: str, text: str) -> Exchange:
@@ -284,6 +338,8 @@ def end(db: Session, actor_id: str | None, conversation_id: str) -> Exchange:
 def _require_live(db: Session, conversation_id: str) -> LiveCall:
     call = _calls.get(conversation_id)
     if call is not None:
+        if call.channel == BROWSER_CALL:
+            raise _busy_elsewhere()
         return call
     conversation = db.get(Conversation, conversation_id)
     if conversation is None:

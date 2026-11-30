@@ -63,14 +63,17 @@ and both report a `CallProgress` that one `CallRecorder` writes to the database:
   `safety_monitor.py`, `greeting_gate.py` (busy, wrong number, voicemail before identity) and
   `call_conduct.py` (refuses DOB, "is this a scam", cancel/move visit, abuse). Both engines use
   these, so wording and outcomes match.
-- `AGENT_ENGINE=auto|scripted|realtime` picks the Chat engine. Browser call always uses realtime.
+- `AGENT_ENGINE=auto|scripted|realtime` picks the Chat engine. The LLM agent runs on the chat
+  model for the Chat (`AZURE_OPENAI_CHAT_DEPLOYMENT`, via the adapter
+  `voice_agent/realtime/chat_completions.py`, which answers the session's realtime events from
+  chat completions) and on the realtime model for Browser call (`AZURE_OPENAI_REALTIME_DEPLOYMENT`).
 - The scenario list (38 scenarios, fixed lines, outcome codes, and the test proving each) is
   `backend/docs/agent-scenarios.md`; `backend/docs/agent-test-script.md` is the manual test script.
 
 **Channels** implement `telephony/contract.py` `MediaChannel`: `telephony/chat.py` (text) and
 `telephony/browser.py` (PCM16 24 kHz over the WebSocket in `api/routers/browser_call.py`). The
-browser call is standalone: `conversation/live/browser_call.py` uses an in-memory appointment book
-and saves nothing.
+browser call is a real conversation: `service.open_voice_call` / `sync_voice_call` /
+`finish_voice_call` run the Chat's `RealtimeEngine` on the audio line and record it the same way.
 
 **Jobs** (`app/jobs.py`) run calls through `outreach/job_queue.py` (in-memory) and
 `conversation/worker.py` with a simulated dialer; runs are logged as audit events and the

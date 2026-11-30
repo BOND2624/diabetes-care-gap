@@ -1,5 +1,5 @@
-import { act, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderApp } from "../../test/render";
 import {
@@ -150,6 +150,28 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** Chooses the mock's running campaign and its first patient who can be called; returns the member id. */
+async function choosePatient(user: UserEvent): Promise<string> {
+  const form = await screen.findByRole("form", { name: "Patient to call" });
+  await within(form).findByRole("option", { name: "Overdue HbA1c Test Outreach" });
+  await user.selectOptions(within(form).getByLabelText("Campaign"), "c-1");
+  const select = within(form).getByLabelText("Patient") as HTMLSelectElement;
+  await waitFor(() => expect(select).not.toBeDisabled());
+  const callable = await waitFor(() => {
+    const found = Array.from(select.options).find((option) => option.value && !option.disabled);
+    expect(found).toBeDefined();
+    return found!;
+  });
+  await user.selectOptions(select, callable.value);
+  return callable.value;
+}
+
+async function startCall(user: UserEvent): Promise<string> {
+  const memberId = await choosePatient(user);
+  await user.click(screen.getByRole("button", { name: "Start call" }));
+  return memberId;
+}
+
 describe("Browser call page", () => {
   it("is in the menu for campaign coordinators, under Chat", async () => {
     renderApp({ route: "/dashboard", role: "campaign_coordinator" });
@@ -160,26 +182,28 @@ describe("Browser call page", () => {
   it("is not open to Staff", async () => {
     renderApp({ route: "/chat/call", role: "staff" });
     expect(await screen.findByRole("heading", { name: "Not authorized" })).toBeInTheDocument();
-    expect(screen.queryByRole("form", { name: "Test patient" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("form", { name: "Patient to call" })).not.toBeInTheDocument();
+  });
+
+  it("calls only a chosen patient of a running campaign", async () => {
+    renderApp({ route: "/chat/call", role: "campaign_coordinator" });
+    const form = await screen.findByRole("form", { name: "Patient to call" });
+    expect(within(form).getByRole("button", { name: "Start call" })).toBeDisabled();
+    expect(within(form).getByLabelText("Patient")).toBeDisabled(); // until a campaign is chosen
   });
 
   it("runs a whole call: sign-in, microphone audio out, the agent's voice and captions in, the result", async () => {
     const user = userEvent.setup();
     renderApp({ route: "/chat/call", role: "campaign_coordinator" });
-    await user.click(await screen.findByRole("button", { name: "Start call" }));
+    const memberId = await startCall(user);
 
     const socket = FakeSocket.instances[0]!;
     expect(socket.url).toMatch(/\/api\/v1\/browser-call\/ws$/);
     act(() => socket.open());
-    expect(socket.sent[0]).toMatchObject({
-      type: "start",
-      first_name: "Alex",
-      date_of_birth: "1960-05-17",
-      care_gap_code: "Eye",
-    });
+    expect(socket.sent[0]).toMatchObject({ type: "start", campaign_member_id: memberId });
     expect(typeof socket.sent[0]!.token).toBe("string");
 
-    act(() => socket.receive({ type: "started", max_call_seconds: 600 }));
+    act(() => socket.receive({ type: "started", conversation_id: "conv-1", max_call_seconds: 600 }));
     expect(await screen.findByText("On the call")).toBeInTheDocument();
 
     // 100 ms of microphone audio (4,800 samples at 48 kHz) becomes one 24 kHz message.
@@ -207,8 +231,11 @@ describe("Browser call page", () => {
         type: "ended",
         transferred: false,
         summary: {
+          conversation_id: "conv-1",
           verified: true,
           outcome: "appointment_scheduled",
+          outcome_status: "appointment_scheduled",
+          next_action: "send_appointment_reminder",
           appointment: "Thursday, January 10th at 10 in the morning",
           callback: null,
           escalations: [],
@@ -221,17 +248,21 @@ describe("Browser call page", () => {
     const result = await screen.findByRole("region", { name: "Call result" });
     expect(within(result).getByText("Verified")).toBeInTheDocument();
     expect(within(result).getByText("Thursday, January 10th at 10 in the morning")).toBeInTheDocument();
+    expect(within(result).getByRole("link", { name: "Open the saved conversation" })).toHaveAttribute(
+      "href",
+      "/conversations/conv-1",
+    );
     expect(screen.getByRole("button", { name: "Call again" })).toBeInTheDocument();
   });
 
   it("muting stops sending the microphone", async () => {
     const user = userEvent.setup();
     renderApp({ route: "/chat/call", role: "campaign_coordinator" });
-    await user.click(await screen.findByRole("button", { name: "Start call" }));
+    await startCall(user);
     const socket = FakeSocket.instances[0]!;
     act(() => {
       socket.open();
-      socket.receive({ type: "started", max_call_seconds: 600 });
+      socket.receive({ type: "started", conversation_id: "conv-1", max_call_seconds: 600 });
     });
     await user.click(await screen.findByRole("button", { name: "Mute" }));
     act(() => worklet!.port.onmessage!({ data: new Float32Array(9600).fill(0.1) }));
@@ -241,7 +272,7 @@ describe("Browser call page", () => {
   it("shows the server's reason when a call is refused", async () => {
     const user = userEvent.setup();
     renderApp({ route: "/chat/call", role: "campaign_coordinator" });
-    await user.click(await screen.findByRole("button", { name: "Start call" }));
+    await startCall(user);
     const socket = FakeSocket.instances[0]!;
     act(() => {
       socket.open();
@@ -254,7 +285,7 @@ describe("Browser call page", () => {
     micAllowed = false;
     const user = userEvent.setup();
     renderApp({ route: "/chat/call", role: "campaign_coordinator" });
-    await user.click(await screen.findByRole("button", { name: "Start call" }));
+    await startCall(user);
     expect(await screen.findByText(/microphone could not be opened/)).toBeInTheDocument();
     expect(FakeSocket.instances).toHaveLength(0);
   });

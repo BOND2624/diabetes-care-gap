@@ -44,6 +44,24 @@ class RealtimeModelSettings:
 
 
 @dataclass(frozen=True)
+class ChatModelSettings:
+    """Azure OpenAI chat-completions (text) model for the Chat, e.g. a gpt-4.1-mini deployment."""
+
+    endpoint: str
+    api_key: str
+    deployment: str
+    temperature: float = 0.2  # low: the same answer to the same words, every chat
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self.api_key and self.endpoint and self.deployment)
+
+    @property
+    def url(self) -> str:
+        return f"{self.endpoint.rstrip('/')}/openai/v1/chat/completions"
+
+
+@dataclass(frozen=True)
 class AgentSettings:
     agent_name: str
     organization_name: str
@@ -54,6 +72,7 @@ class AgentSettings:
     timezone: str
     clinic: ClinicConfig
     realtime: RealtimeModelSettings
+    chat: ChatModelSettings
 
 
 def realtime_settings(settings: Settings) -> RealtimeModelSettings:
@@ -68,6 +87,14 @@ def realtime_settings(settings: Settings) -> RealtimeModelSettings:
         turn_detection=settings.realtime_turn_detection,
         vad_eagerness=settings.realtime_vad_eagerness,
         noise_reduction=settings.realtime_noise_reduction,
+    )
+
+
+def chat_model_settings(settings: Settings) -> ChatModelSettings:
+    return ChatModelSettings(
+        endpoint=settings.azure_openai_endpoint,
+        api_key=settings.azure_openai_api_key,
+        deployment=settings.azure_openai_chat_deployment,
     )
 
 
@@ -111,4 +138,5 @@ def agent_settings(settings: Settings | None = None) -> AgentSettings:
         timezone=clinic_timezone(settings),
         clinic=load_clinic_config(),
         realtime=realtime_settings(settings),
+        chat=chat_model_settings(settings),
     )

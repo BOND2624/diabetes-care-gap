@@ -5,7 +5,7 @@ from app.access.system_settings import list_settings, put_settings
 from app.api.dependencies import AdminOnly, CoordinatorOrAdmin, DbSession
 from app.api.schemas.access import ServiceHealthOut, SettingOut, SettingsBulkUpdate
 from app.core.config import get_settings as get_app_settings
-from app.voice_agent.config import realtime_settings
+from app.voice_agent.config import chat_model_settings, realtime_settings
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -39,10 +39,15 @@ def service_health(db: DbSession, _: AdminOnly) -> list[ServiceHealthOut]:
     except Exception:  # noqa: BLE001 - any failure means the database is not usable
         database = "down"
     realtime = realtime_settings(get_app_settings()).is_configured
+    chat = chat_model_settings(get_app_settings()).is_configured
     return [
         ServiceHealthOut(service="Database", status=database),
         ServiceHealthOut(
-            service="Realtime voice agent (Azure OpenAI)",
+            service="Chat agent (Azure OpenAI chat model)",
+            status="configured" if chat else "not_configured",
+        ),
+        ServiceHealthOut(
+            service="Browser call voice agent (Azure OpenAI realtime)",
             status="configured" if realtime else "not_configured",
         ),
     ]

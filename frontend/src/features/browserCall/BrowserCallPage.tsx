@@ -1,14 +1,14 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
+import { useApi } from "../../api/ApiContext";
+import type { ChatThreadRow } from "../../api/types";
 import { Banner } from "../../components/Banner";
 import { FormField } from "../../components/FormField";
 import { Icon } from "../../components/Icon";
 import { PageHeader } from "../../components/PageHeader";
+import { useAsync } from "../../hooks/useAsync";
 import { humanize } from "../../lib/format";
-import { useCareGapLabels } from "../campaigns/useCareGapLabels";
 import { useBrowserCall, type CallPhase, type Caption } from "./useBrowserCall";
-
-/** The care items the voice agent can call about. */
-const CARE_ITEMS = ["A1c", "Eye", "KED", "PCP"] as const;
 
 const PHASE_LABEL: Record<CallPhase, string> = {
   idle: "Ready",
@@ -41,16 +41,28 @@ function useElapsed(since: number | null, running: boolean): number {
 }
 
 /**
- * Talk to the voice agent out loud, as a test patient, from the browser: the agent hears the
- * microphone, answers in its own voice, and the captions show exactly what it heard. Standalone
- * for now: nothing is saved to campaigns, conversations or the Worklist.
+ * The voice agent calls a patient of a running campaign, out loud, through the browser: you play
+ * the patient into the microphone, the agent answers in its own voice, and the captions show what
+ * it heard. The call is a real conversation, saved like a chat: identity checked against the
+ * patient's file, real appointment slots, outcomes, Worklist items and callbacks.
  */
 export function BrowserCallPage() {
+  const api = useApi();
   const call = useBrowserCall();
-  const careGapLabel = useCareGapLabels();
-  const [firstName, setFirstName] = useState("Alex");
-  const [birthDate, setBirthDate] = useState("1960-05-17");
-  const [careItem, setCareItem] = useState<string>("Eye");
+  const [campaignId, setCampaignId] = useState("");
+  const [memberId, setMemberId] = useState("");
+  const loadCampaigns = useCallback(
+    async () => (await api.listCampaigns()).filter((campaign) => campaign.status === "running"),
+    [api],
+  );
+  const campaigns = useAsync(loadCampaigns).state;
+  const loadPatients = useCallback(
+    () => (campaignId ? api.listChatThreads(campaignId) : Promise.resolve([] as ChatThreadRow[])),
+    [api, campaignId],
+  );
+  const patients = useAsync(loadPatients);
+  const rows = patients.state.status === "success" ? patients.state.data : [];
+  const chosen = rows.find((row) => row.memberId === memberId) ?? null;
   const captionsEnd = useRef<HTMLLIElement | null>(null);
   const onCall = call.phase === "connecting" || call.phase === "live" || call.phase === "ending";
   const elapsed = useElapsed(call.startedAt, call.phase === "live");
@@ -61,16 +73,22 @@ export function BrowserCallPage() {
     captionsEnd.current?.scrollIntoView?.({ block: "nearest" });
   }, [call.captions.length]);
 
+  // After a call the patient's status has changed (booked, callback, closed): refresh the list.
+  const { refresh } = patients;
+  useEffect(() => {
+    if (call.phase === "ended") refresh();
+  }, [call.phase, refresh]);
+
   function onStart(event: FormEvent) {
     event.preventDefault();
-    void call.start({ first_name: firstName.trim(), date_of_birth: birthDate, care_gap_code: careItem });
+    if (chosen) void call.start({ campaign_member_id: chosen.memberId });
   }
 
   return (
     <>
       <PageHeader
         title="Browser call"
-        description="Talk to the voice agent out loud, as a test patient. Nothing is saved to campaigns, conversations or the Worklist."
+        description="The voice agent calls a campaign patient out loud; you answer as the patient. The call is saved like a chat."
       />
       {mockMode && (
         <Banner variant="info">Browser calls need the backend: they don't run with the offline demo data.</Banner>
@@ -84,41 +102,60 @@ export function BrowserCallPage() {
 
       <div className="call-layout">
         <section className="card call-panel" aria-label="Call">
-          <form onSubmit={onStart} aria-label="Test patient">
-            <h2>Test patient</h2>
-            <p className="muted">The agent checks this first name and date of birth before it says why it is calling.</p>
-            <FormField label="First name">
+          <form onSubmit={onStart} aria-label="Patient to call">
+            <h2>Patient to call</h2>
+            <p className="muted">
+              The agent checks the patient's date of birth (from their record) before it says why it is calling.
+            </p>
+            <FormField label="Campaign">
               {(props) => (
-                <input {...props} value={firstName} disabled={onCall} onChange={(e) => setFirstName(e.target.value)} />
-              )}
-            </FormField>
-            <FormField label="Date of birth">
-              {(props) => (
-                <input
+                <select
                   {...props}
-                  type="date"
-                  value={birthDate}
-                  disabled={onCall}
-                  onChange={(e) => setBirthDate(e.target.value)}
-                />
+                  value={campaignId}
+                  disabled={onCall || campaigns.status !== "success"}
+                  onChange={(e) => {
+                    setCampaignId(e.target.value);
+                    setMemberId("");
+                  }}
+                >
+                  <option value="">
+                    {campaigns.status === "loading" ? "Loading campaigns…" : "Choose a running campaign"}
+                  </option>
+                  {campaigns.status === "success" &&
+                    campaigns.data.map((campaign) => (
+                      <option key={campaign.id} value={campaign.id}>
+                        {campaign.name}
+                      </option>
+                    ))}
+                </select>
               )}
             </FormField>
-            <FormField label="Care item">
+            <FormField label="Patient">
               {(props) => (
-                <select {...props} value={careItem} disabled={onCall} onChange={(e) => setCareItem(e.target.value)}>
-                  {CARE_ITEMS.map((code) => (
-                    <option key={code} value={code}>
-                      {careGapLabel(code)}
+                <select
+                  {...props}
+                  value={memberId}
+                  disabled={onCall || !campaignId || patients.state.status !== "success"}
+                  onChange={(e) => setMemberId(e.target.value)}
+                >
+                  <option value="">{campaignId ? "Choose a patient" : "Choose the campaign first"}</option>
+                  {rows.map((row) => (
+                    <option key={row.memberId} value={row.memberId} disabled={!row.canChat}>
+                      {row.patientName} ({row.patientToken}){row.canChat ? "" : " · can't be called now"}
                     </option>
                   ))}
                 </select>
               )}
             </FormField>
+            {chosen && !chosen.canChat && chosen.whyNot && <p className="field-error">{chosen.whyNot}</p>}
+            {campaigns.status === "success" && campaigns.data.length === 0 && (
+              <p className="muted">No campaign is running. Start one on the Campaigns page.</p>
+            )}
             {!onCall && (
               <button
                 type="submit"
                 className="btn btn-primary"
-                disabled={mockMode || !supported || !firstName.trim() || !birthDate}
+                disabled={mockMode || !supported || !chosen || !chosen.canChat}
               >
                 <Icon name="phone" size={15} />
                 {call.phase === "ended" || call.phase === "error" ? "Call again" : "Start call"}
@@ -179,9 +216,11 @@ export function BrowserCallPage() {
           <dl className="call-summary">
             <dt>Outcome</dt>
             <dd>
-              {humanize(call.summary.outcome)}
+              {humanize(call.summary.outcome_status ?? call.summary.outcome)}
               {call.transferred ? " (handed to a person)" : ""}
             </dd>
+            <dt>Next step</dt>
+            <dd>{humanize(call.summary.next_action)}</dd>
             <dt>Identity</dt>
             <dd>{call.summary.verified ? "Verified" : "Not verified"}</dd>
             {call.summary.appointment && (
@@ -215,7 +254,10 @@ export function BrowserCallPage() {
               </>
             )}
           </dl>
-          <p className="muted">{call.summary.summary}</p>
+          {call.summary.summary && <p className="muted">{call.summary.summary}</p>}
+          <p className="card-links">
+            <Link to={`/conversations/${call.summary.conversation_id}`}>Open the saved conversation</Link>
+          </p>
         </section>
       )}
     </>

@@ -33,7 +33,7 @@ from app.outreach.appointments import BookingRequest
 from app.outreach.enums import AppointmentStatus, OutcomeStatus, SafetyFlag, SlotStatus, VisitMode
 from app.outreach.models import Appointment, AppointmentSlot
 from app.telephony.chat import ChatMediaChannel, ChatTurn
-from app.telephony.contract import CallClosed, PatientText
+from app.telephony.contract import CallClosed, MediaChannel, Modality, PatientText
 from app.voice_agent.call_record import CallRecord
 from app.voice_agent.clinic import ClinicConfig
 from app.voice_agent.config import AgentSettings
@@ -260,7 +260,9 @@ class RealtimeEngine:
         prior_attempts: int = 0,
         connector: RealtimeConnector | None = None,
         clock: Clock | None = None,
+        line: MediaChannel | None = None,
     ) -> None:
+        """`line`: an audio line (a Browser call). Without it, the Chat's text line."""
         self._context = context
         self._settings = settings
         self._clock = clock or (lambda: datetime.now(UTC))
@@ -270,9 +272,11 @@ class RealtimeEngine:
         self._warned = False
         self.record = CallRecord()
         self.book = AppointmentBook(context, settings.clinic)
-        self.channel = ChatMediaChannel()
+        self.line: MediaChannel = line or ChatMediaChannel()
+        self.channel = self.line if isinstance(self.line, ChatMediaChannel) else None
         self.turns: list[TurnRecord] = []
         self._seen_lines = 0
+        self._seen_escalations = 0
         self._task: asyncio.Task | None = None
         self.hours = hours
         messages = SafetyMessages(settings.emergency_number, settings.care_team_phone)
@@ -299,16 +303,17 @@ class RealtimeEngine:
             patient, self._care_gap, self.record, self.book, settings.care_team_phone,
             call_id=context.conversation_id, clock=self._clock, callback_hours=hours,
             clinic=settings.clinic, messages=messages, organization_name=settings.organization_name,
+            shows_buttons=self.line.modality == Modality.TEXT,  # a voice call says the days instead
         )
         self.session = RealtimeAgentSession(
-            channel=self.channel,
+            channel=self.line,
             record=self.record,
             toolkit=self.toolkit,
             monitor=SafetyMonitor(self.record, SafetyGuard(), ResponsePolicy(), messages),
-            connector=connector or azure_realtime_connector(settings.realtime),
+            connector=connector or self._model_connector(settings),
             session_config=protocol.session_update(
-                instructions=prompt, tools=TOOL_DEFINITIONS, modality=self.channel.modality,
-                audio_format=self.channel.audio_format, voice=settings.realtime,
+                instructions=prompt, tools=TOOL_DEFINITIONS, modality=self.line.modality,
+                audio_format=self.line.audio_format, voice=settings.realtime,
             ),
             opening_line=build_opening_line(
                 agent_name=settings.agent_name, organization_name=settings.organization_name,
@@ -317,6 +322,15 @@ class RealtimeEngine:
             messages=messages,
             max_call_seconds=settings.max_call_seconds,
         )
+
+    def _model_connector(self, settings: AgentSettings) -> RealtimeConnector:
+        """The Chat talks to the chat model (e.g. gpt-4.1-mini) when one is set up; a voice
+        call, or a Chat without one, to the realtime model (e.g. gpt-realtime-mini)."""
+        if self.line.modality == Modality.TEXT and settings.chat.is_configured:
+            from app.voice_agent.realtime.chat_completions import azure_chat_connector
+
+            return azure_chat_connector(settings.chat)
+        return azure_realtime_connector(settings.realtime)
 
     # ------------------------------------------------------------------ the conversation
     def start(self, db: Session) -> Exchange:
@@ -378,6 +392,12 @@ class RealtimeEngine:
         choices = self.toolkit.take_choices()
         return Exchange(replies=turn.replies, notices=notices, ended=turn.ended,
                         waiting_for_person=turn.transferred, choices=[] if turn.ended else choices)
+
+    def catch_up(self) -> None:
+        """A voice call: turn what has been said since the last look into this app's turns."""
+        fresh = self.record.escalations[self._seen_escalations:]
+        self._seen_escalations = len(self.record.escalations)
+        self._absorb([escalation.reason for escalation in fresh])
 
     def _absorb(self, new_reasons: list[EscalationReason]) -> None:
         """New transcript lines -> this app's turns: a patient line starts a turn, the agent's

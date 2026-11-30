@@ -9,7 +9,7 @@ requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.121", "uvicorn[standard]", "pydantic[email]>=2", "pydantic-settings",
   "sqlalchemy>=2", "alembic", "psycopg[binary]", "pyjwt", "bcrypt", "python-multipart",
-  "websockets", "python-dateutil", "tzdata",
+  "websockets", "httpx", "python-dateutil", "tzdata",
 ]
 
 [project.optional-dependencies]
