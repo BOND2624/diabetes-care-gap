@@ -44,12 +44,14 @@ def test_a_patient_not_yet_called_has_an_initial_outreach_at_the_next_calling_ru
 ) -> None:
     rows = schedule(db)
     [planned] = [row for row in rows if row["patient_id"] == running["patient"].patient_id]
-    assert (planned["call_type"], planned["status"]) == ("initial_outreach", "scheduled")
+    # The slot under way counts when it is free: the calling job makes that call now (Ready).
+    assert planned["call_type"] == "initial_outreach"
+    assert planned["status"] in ("scheduled", "ready")
     assert planned["campaign_name"] == "Test campaign"
     from datetime import datetime
 
     when = datetime.fromisoformat(planned["scheduled_at"].replace("Z", "+00:00")).astimezone()
-    assert when > utc_now()
+    assert when > utc_now() - timedelta(minutes=10)
     assert when.minute % 10 == 0 and when.second == 0  # one of the agent's 10-minute slots
 
 
@@ -130,6 +132,6 @@ def test_planned_calls_take_one_free_slot_each_after_the_agents_callbacks(
         patient = add_patient(db)
         add_gap(db, patient, "Eye")
         add_member(db, running["campaign_id"], patient)
-    rows = [r for r in schedule(db) if r["status"] == "scheduled"]
+    rows = [r for r in schedule(db) if r["status"] in ("scheduled", "ready")]
     times = [r["scheduled_at"] for r in rows]
     assert len(times) == 4 and len(set(times)) == 4  # four patients, four different slots

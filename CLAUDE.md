@@ -22,7 +22,7 @@ python -m alembic upgrade head                        # migrate (SQLite dev.db l
 python -m app.outreach.seed --demo                    # demo users + data (prints temp passwords once)
 python -m app.outreach.seed --clean                   # drop campaigns/calls, keep users & patients
 python -m uvicorn app.main:app --port 8011            # API at /api/v1, Swagger at /docs
-python -m app.jobs daily-calls | nightly-closure | schedule   # + agent-calls on the scheduler branch
+python -m app.jobs daily-calls | agent-calls | nightly-closure | schedule
 
 # frontend/
 npm test                                              # vitest
@@ -44,8 +44,9 @@ backend). `backend/.env` and `frontend/.env.local` hold real keys and are git-ig
 - `outreach/` the core domain: campaigns and their status machine (`campaigns.py`), patient
   selection (`eligibility.py`), call gates (`call_gates.py`), outcomes, worklist and auto-assignment
   (`worklist.py`, `assignment.py`), appointments and slots, the agent's 10-minute call-slot calendar
-  (`agent_calendar.py`), and on the `scheduler` branch the saved agent call schedule
-  (`scheduler.py`, table `agent_calls`).
+  (`agent_calendar.py`), and the agent call planner (`call_planner.py`, rules and scenarios in
+  `backend/docs/agent-call-planner.md`): it shares the slots between running campaigns and is
+  worked out from saved state on every read (no table), so every change is in the next plan.
 - `domains/diabetes_care_gaps/` is the domain pack (rules, approved scripts, seed data), loaded via
   `DOMAIN_PACK` / `outreach/pack.py`. Shared packages must never import `app.domains`
   (`tests/architecture/test_boundaries.py`). `test_design.py` pins the exact table list: a new table

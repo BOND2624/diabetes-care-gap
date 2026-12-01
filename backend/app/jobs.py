@@ -4,14 +4,17 @@ Run one job now (what a cron entry or an Azure Container Apps Job calls):
     python -m app.jobs daily-calls
     python -m app.jobs nightly-closure
 
+    python -m app.jobs agent-calls
+
 Or keep a scheduler running that starts each job at the times in .env (server local time,
-HH:MM). DAILY_CALLS_AT may list several times, e.g. 09:00,13:00,17:00, so that patients with a
-morning, afternoon or evening calling window are each reached; NIGHTLY_CLOSURE_AT is one time:
+HH:MM). DAILY_CALLS_AT may list several times, e.g. 09:00,13:00,17:00; NIGHTLY_CLOSURE_AT is one
+time; the agent's calls run every 10 minutes of the calling window (one call per slot, as the
+agent call planner shares them out between the campaigns):
     python -m app.jobs schedule
 
-Each run is written to the audit log (job.daily_calls, job.nightly_closure). The scheduler
-reads that log to know whether a run already happened at or after its time today, so
-restarting it never repeats a run. Every calling rule still applies inside the job: campaign
+Each run is written to the audit log (job.daily_calls, job.agent_calls, job.nightly_closure).
+The scheduler reads that log to know whether a run already happened at or after its time today,
+so restarting it never repeats a run. Every calling rule still applies inside the job: campaign
 status and dates, the campaign's and the patient's calling windows, the daily limit, attempts,
 retry spacing and consent. Retry spacing stops a patient being called twice in one day.
 """
@@ -37,42 +40,62 @@ from app.conversation.worker import drain_queue
 from app.core.config import get_settings
 from app.core.database import as_utc, get_engine, utc_now
 from app.core.logging import configure_logging
-from app.outreach.agent_calendar import calling_hours, room_this_hour
-from app.outreach.batches import queue_all_running_campaigns, queue_due_callbacks
+from app.outreach.agent_calendar import CALL_SLOT_MINUTES, calling_hours, room_this_hour
+from app.outreach.batches import queue_due_callbacks, queue_planned_calls
 from app.outreach.campaigns import complete_ended_campaigns
 from app.outreach.closure import run_nightly_closure
+from app.outreach.enums import CampaignStatus
 from app.outreach.job_queue import get_job_queue
+from app.outreach.models import Campaign
 from app.outreach.pack import load_pack
 
 logger = logging.getLogger("app.jobs")
 
 DAILY_CALLS = "job.daily_calls"
 CALLBACKS = "job.callbacks"
+AGENT_CALLS = "job.agent_calls"
 NIGHTLY_CLOSURE = "job.nightly_closure"
 CHECK_EVERY_SECONDS = 30
 
 
-def run_daily_calls(db: Session, moment: datetime | None = None) -> dict[str, int]:
-    """Queue every running campaign's calls for today and make them now. Callbacks
-    booked in the agent's calendar for now go first, and all of it fits in the agent's hour
-    (agent_calls_per_hour). Also sends the day-before reminders for tomorrow's visits."""
+def _make_due_calls(db: Session, moment: datetime) -> tuple[int, int, int]:
+    """Callbacks booked for now go first (they were promised), then the call the agent call
+    planner has for the slot under way. The callbacks are made before the plan is read, so the
+    plan sees their calls and never puts a second call in the same slot."""
     queue = get_job_queue()
     pack = load_pack()
-    moment = moment or utc_now()
-    room = room_this_hour(db, moment)
-    callbacks = queue_due_callbacks(db, queue, moment, room)
-    per_campaign = queue_all_running_campaigns(db, queue, moment, room - callbacks)
-    queued = sum(int(str(result["queued"])) for result in per_campaign.values())
+    callbacks = queue_due_callbacks(db, queue, moment, room_this_hour(db, moment))
     processed = drain_queue(db, queue, pack, moment=moment)
-    reminders = send_due_reminders(db, get_reminder_sender(), pack, moment)
+    queued = queue_planned_calls(db, queue, moment)
+    processed += drain_queue(db, queue, pack, moment=moment)
+    return callbacks, queued, processed
+
+
+def run_daily_calls(db: Session, moment: datetime | None = None) -> dict[str, int]:
+    """The calls due now (callbacks, then the planned call for this slot) and the day-before
+    reminders for tomorrow's visits."""
+    moment = moment or utc_now()
+    running = db.scalar(
+        select(func.count()).select_from(Campaign).where(Campaign.status == CampaignStatus.RUNNING)
+    )
+    callbacks, queued, processed = _make_due_calls(db, moment)
+    reminders = send_due_reminders(db, get_reminder_sender(), load_pack(), moment)
     result = {
-        "campaigns": len(per_campaign),
+        "campaigns": running or 0,
         "callbacks": callbacks,
         "queued": queued,
         "processed": processed,
         **reminders,
     }
     log_audit(db, None, DAILY_CALLS, "job", "daily_calls", _describe(result))
+    return result
+
+
+def run_agent_calls(db: Session, moment: datetime | None = None) -> dict[str, int]:
+    """Every 10-minute slot of the calling window: the agent makes the call due in it."""
+    callbacks, queued, processed = _make_due_calls(db, moment or utc_now())
+    result = {"callbacks": callbacks, "queued": queued, "processed": processed}
+    log_audit(db, None, AGENT_CALLS, "job", "agent_calls", _describe(result))
     return result
 
 
@@ -165,13 +188,18 @@ def scheduled_jobs(callback_hours: list[int] | None = None) -> list[ScheduledJob
         ScheduledJob(DAILY_CALLS, run_at, run_daily_calls)
         for run_at in parse_run_times(settings.daily_calls_at)
     ]
-    # The agent's callbacks: a check at the start of every calling hour (the Settings window,
-    # read when the scheduler starts; the default 08:00-21:00 window otherwise).
+    # The agent's calls: one run per 10-minute slot of every calling hour (the Settings window,
+    # read when the scheduler starts; the default 08:00-21:00 window otherwise). Each run makes
+    # the callbacks due and the call the planner has for that slot.
     hours = callback_hours if callback_hours is not None else list(range(8, 21))
-    callback_runs = [ScheduledJob(CALLBACKS, time(hour), run_callbacks) for hour in hours]
+    agent_runs = [
+        ScheduledJob(AGENT_CALLS, time(hour, minute), run_agent_calls)
+        for hour in hours
+        for minute in range(0, 60, CALL_SLOT_MINUTES)
+    ]
     return [
         *calling_runs,
-        *callback_runs,
+        *agent_runs,
         ScheduledJob(
             NIGHTLY_CLOSURE, time.fromisoformat(settings.nightly_closure_at), run_nightly_job
         ),
@@ -208,7 +236,9 @@ def schedule_forever() -> None:
 def main(argv: list[str] | None = None) -> None:
     configure_logging()
     parser = ArgumentParser(prog="python -m app.jobs", description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=("daily-calls", "nightly-closure", "schedule"))
+    parser.add_argument(
+        "command", choices=("daily-calls", "agent-calls", "nightly-closure", "schedule")
+    )
     args = parser.parse_args(argv)
     if args.command == "schedule":
         try:
@@ -216,7 +246,11 @@ def main(argv: list[str] | None = None) -> None:
         except KeyboardInterrupt:
             logger.info("Scheduler stopped")
         return
-    job = run_daily_calls if args.command == "daily-calls" else run_nightly_job
+    job = {
+        "daily-calls": run_daily_calls,
+        "agent-calls": run_agent_calls,
+        "nightly-closure": run_nightly_job,
+    }[args.command]
     result = run_job(job)
     print(_describe(result))
 

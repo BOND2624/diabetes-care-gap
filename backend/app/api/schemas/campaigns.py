@@ -1,4 +1,4 @@
-from datetime import date, time
+from datetime import date, datetime, time
 
 from pydantic import BaseModel, Field
 
@@ -183,3 +183,50 @@ class EligiblePatientOut(BaseModel):
     selectable: bool = True
     enrolled_in: str | None = None
     is_member: bool = False  # already in this campaign (editing, or adding patients)
+
+
+class CallPlanDayOut(BaseModel):
+    """One day of the agent's calendar as one campaign sees it."""
+
+    day: date
+    slots: int  # the agent's 10-minute call slots in the Settings calling window
+    past: int  # of which already gone (today)
+    reserve: int  # kept free of first calls, for callbacks and retries
+    made: int  # this campaign's calls made (or in progress)
+    callbacks: int  # this campaign's callbacks booked
+    first_calls: int  # this campaign's planned first calls
+    retries: int  # this campaign's planned retries
+    others: int  # every other campaign's calls (made, callbacks, planned)
+    free: int
+    in_campaign: bool
+
+
+class CallPlanCallOut(BaseModel):
+    starts_at: datetime
+    kind: str  # first | retry
+    patient_id: str | None  # the MRN; None in the campaign form's preview
+
+
+class CallPlanSharingOut(BaseModel):
+    campaign_id: str
+    campaign_name: str
+    planned: int
+
+
+class CallPlanOut(BaseModel):
+    """How the agent call planner shares the agent's slots with this campaign
+    (docs/agent-call-planner.md). A campaign not running yet is planned as if approved now."""
+
+    patients_to_call: int
+    planned: int
+    first_calls: int
+    retries: int
+    wont_fit: int  # no free slot before the end date
+    later: int  # past the planning horizon (planned as the days come)
+    first_call_day: date | None
+    last_call_day: date | None
+    calls_per_day: float
+    share_of_agent: float  # 0..1 of the agent's slots in the days shown
+    days: list[CallPlanDayOut]
+    upcoming: list[CallPlanCallOut]
+    sharing_with: list[CallPlanSharingOut]

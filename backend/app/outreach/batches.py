@@ -14,6 +14,7 @@ from app.outreach.call_gates import (
     campaign_block_reason,
     member_block_reason,
 )
+from app.outreach.call_planner import agent_plan
 from app.outreach.campaigns import get_campaign
 from app.outreach.enums import (
     CampaignStatus,
@@ -146,6 +147,29 @@ def queue_due_callbacks(
                 member.patient_id,
                 booked_callback=True,
             )
+        )
+        queued += 1
+    return queued
+
+
+def queue_planned_calls(db: Session, queue: JobQueue, moment: datetime | None = None) -> int:
+    """The call the agent call planner has for the slot under way (app.outreach.call_planner):
+    one call per 10-minute slot, shared out between the running campaigns. A planned call that was
+    not made in its slot is simply planned again later, so missed calls never pile up. Every
+    calling rule is checked again before the call is queued."""
+    moment = moment or utc_now()
+    queued = 0
+    for call in agent_plan(db, moment, show_days=1).due(moment):
+        member = db.get(CampaignMember, call.campaign_member_id)
+        if member is None:
+            continue
+        campaign = get_campaign(db, call.campaign_id)
+        if campaign_block_reason(campaign, moment) is not None:
+            continue
+        if member_block_reason(db, campaign, member, moment) is not None:
+            continue
+        queue.publish(
+            OutreachJob(campaign.campaign_id, member.campaign_member_id, member.patient_id)
         )
         queued += 1
     return queued

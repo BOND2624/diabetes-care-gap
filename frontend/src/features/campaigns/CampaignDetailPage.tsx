@@ -22,6 +22,7 @@ import { useAsync, type AsyncState } from "../../hooks/useAsync";
 import { formatDate, humanize, reasonLabel } from "../../lib/format";
 import { can } from "../../lib/permissions";
 import { useCurrentUser } from "../auth/AuthContext";
+import { AgentCallPlan } from "./AgentCallPlan";
 import { localToday } from "./campaignValidation";
 import { CampaignPageSkeleton, DetailsSkeleton } from "./CampaignSkeletons";
 import { useCareGapLabels } from "./useCareGapLabels";
@@ -36,9 +37,12 @@ export function CampaignDetailPage() {
   const { state, reload, refresh } = useAsync(load);
   const loadCapacity = useCallback(() => api.getCampaignCapacity(campaignId), [api, campaignId]);
   const capacity = useAsync(loadCapacity);
+  // The agent call plan follows every change on the page (patients added, removed, paused...).
+  const [planVersion, setPlanVersion] = useState(0);
   const refreshAll = useCallback(() => {
     refresh();
     capacity.refresh();
+    setPlanVersion((version) => version + 1);
   }, [refresh, capacity]);
 
   // Placeholders shaped like the screen while it first loads; errors still go to AsyncView.
@@ -53,6 +57,7 @@ export function CampaignDetailPage() {
           capacity={capacity.state}
           onCapacityRetry={capacity.reload}
           onChanged={refreshAll}
+          planVersion={planVersion}
         />
       )}
     </AsyncView>
@@ -65,12 +70,14 @@ function CampaignView({
   capacity,
   onCapacityRetry,
   onChanged,
+  planVersion,
 }: {
   campaign: Campaign;
   members: CampaignMember[];
   capacity: AsyncState<CampaignCapacity>;
   onCapacityRetry: () => void;
   onChanged: () => void;
+  planVersion: number;
 }) {
   const gapLabel = useCareGapLabels();
   const location = useLocation();
@@ -172,6 +179,7 @@ function CampaignView({
         </p>
       </section>
       <CapacityPanel campaign={campaign} capacity={capacity} onRetry={onCapacityRetry} onChanged={onChanged} />
+      {campaign.status !== "completed" && <AgentCallPlan campaignId={campaign.id} version={planVersion} />}
       <MembersSection
         members={members}
         campaign={campaign}

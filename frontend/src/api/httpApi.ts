@@ -1,7 +1,9 @@
 import type { ApiClient } from "./client";
 import { request, requestFile, toQuery } from "./http";
 import type {
+  CallPlan,
   CallType,
+  PlannedCallKind,
   CampaignSaved,
   ChatChoice,
   EligiblePatient,
@@ -1012,6 +1014,24 @@ export function createHttpApi(): ApiClient {
         unscheduledMemberIds: wire.unscheduled_member_ids,
       };
     },
+    getCampaignCallPlan: async (campaignId) =>
+      toCallPlan(await request<WireCallPlan>("GET", `/campaigns/${id(campaignId)}/call-plan`)),
+    previewCampaignCallPlan: async (input) =>
+      toCallPlan(
+        await request<WireCallPlan>(
+          "GET",
+          `/campaign-call-plan${toQuery({
+            start_date: input.startDate,
+            end_date: input.endDate,
+            calling_window_start: input.callingWindowStart,
+            calling_window_end: input.callingWindowEnd,
+            daily_call_limit: String(input.dailyCallLimit),
+            max_attempts: String(input.maxAttempts),
+            patients: String(input.patients),
+            campaign_id: input.campaignId,
+          })}`,
+        ),
+      ),
     addCampaignSlots: async (campaignId, service, count) =>
       (await request<{ added: number }>("POST", `/campaigns/${id(campaignId)}/add-slots`, { service, count })).added,
     listCampaignCandidates: async (campaignId) =>
@@ -1067,12 +1087,12 @@ export function createHttpApi(): ApiClient {
           `/chat/conversations/${id(conversationId)}/end${toQuery({ worklist_item_id: worklistItemId })}`,
         ),
       ),
-    getAgentDay: async (day) => {
+    getAgentDay: async (day, campaignId) => {
       const wire = await request<{
         day: string;
         slot_minutes: number;
         slots: { starts_at: string; free: boolean; calls: WireScheduledCall[] }[];
-      }>("GET", `/call-schedule/day${toQuery({ date: day })}`);
+      }>("GET", `/call-schedule/day${toQuery({ date: day, campaign_id: campaignId })}`);
       return {
         day: wire.day,
         slotMinutes: wire.slot_minutes,
@@ -1246,5 +1266,67 @@ function dashboardScope(filters: DashboardFilters): Record<string, string | unde
     campaign_id: filters.campaignId,
     date_from: filters.dateFrom,
     date_to: filters.dateTo,
+  };
+}
+
+interface WireCallPlan {
+  patients_to_call: number;
+  planned: number;
+  first_calls: number;
+  retries: number;
+  wont_fit: number;
+  later: number;
+  first_call_day: string | null;
+  last_call_day: string | null;
+  calls_per_day: number;
+  share_of_agent: number;
+  days: {
+    day: string;
+    slots: number;
+    past: number;
+    reserve: number;
+    made: number;
+    callbacks: number;
+    first_calls: number;
+    retries: number;
+    others: number;
+    free: number;
+    in_campaign: boolean;
+  }[];
+  upcoming: { starts_at: string; kind: PlannedCallKind; patient_id: string | null }[];
+  sharing_with: { campaign_id: string; campaign_name: string; planned: number }[];
+}
+
+function toCallPlan(wire: WireCallPlan): CallPlan {
+  return {
+    patientsToCall: wire.patients_to_call,
+    planned: wire.planned,
+    firstCalls: wire.first_calls,
+    retries: wire.retries,
+    wontFit: wire.wont_fit,
+    later: wire.later,
+    firstCallDay: wire.first_call_day,
+    lastCallDay: wire.last_call_day,
+    callsPerDay: wire.calls_per_day,
+    shareOfAgent: wire.share_of_agent,
+    days: wire.days.map((d) => ({
+      day: d.day,
+      slots: d.slots,
+      past: d.past,
+      reserve: d.reserve,
+      made: d.made,
+      callbacks: d.callbacks,
+      firstCalls: d.first_calls,
+      retries: d.retries,
+      others: d.others,
+      free: d.free,
+      inCampaign: d.in_campaign,
+    })),
+    upcoming: wire.upcoming.map((c) => ({ startsAt: c.starts_at, kind: c.kind, patientToken: c.patient_id })),
+    sharingWith: wire.sharing_with.map((c) => ({
+      campaignId: c.campaign_id,
+      campaignName: c.campaign_name,
+      planned: c.planned,
+    })),
   };
 }

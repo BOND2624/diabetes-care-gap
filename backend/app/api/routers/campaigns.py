@@ -1,9 +1,12 @@
-from fastapi import APIRouter
+from datetime import date, time
+
+from fastapi import APIRouter, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.access.identity import Principal
 from app.access.models import AppUser
+from app.access.system_settings import list_settings
 from app.api.dependencies import (
     AdminOnly,
     CanEditCampaigns,
@@ -18,6 +21,7 @@ from app.api.schemas.campaigns import (
     AddSlotsRequest,
     AddSlotsResult,
     BuildMembersResult,
+    CallPlanOut,
     CampaignCapacityOut,
     CampaignCreate,
     CampaignOut,
@@ -37,9 +41,11 @@ from app.api.schemas.campaigns import (
 )
 from app.api.schemas.common import Page
 from app.conversation.worker import drain_queue
+from app.core.database import utc_now
 from app.core.errors import ApiError
 from app.outreach import campaigns
 from app.outreach.batches import queue_batch
+from app.outreach.call_planner import PREVIEW_ID, PlanCampaign, campaign_plan, preview_plan
 from app.outreach.eligibility import (
     SelectionResult,
     add_members,
@@ -53,6 +59,7 @@ from app.outreach.job_queue import get_job_queue
 from app.outreach.models import Campaign, CampaignMember
 from app.outreach.pack import load_pack
 from app.outreach.scheduling import add_slots_in_range
+from app.reporting.call_plan import campaign_view
 from app.reporting.scheduling import bookable_window, campaign_capacity
 
 router = APIRouter(tags=["campaigns"])
@@ -89,6 +96,61 @@ def get_capacity(campaign_id: str, db: DbSession, _: CanViewCampaigns) -> Campai
         ],
         schedulable_member_ids=capacity.schedulable_member_ids,
         unscheduled_member_ids=capacity.unscheduled_member_ids,
+    )
+
+
+PLAN_DAYS = Query(14, ge=1, le=42)
+
+
+@router.get("/campaigns/{campaign_id}/call-plan")
+def get_call_plan(
+    campaign_id: str, db: DbSession, _: CanViewCampaigns, days: int = PLAN_DAYS
+) -> CallPlanOut:
+    """The agent's calls for this campaign, day by day, next to the other running campaigns'
+    (docs/agent-call-planner.md). A campaign not running yet is planned as if approved now."""
+    campaign = campaigns.get_campaign(db, campaign_id)
+    plan = campaign_plan(db, campaign, utc_now(), show_days=days)
+    return CallPlanOut.model_validate(
+        campaign_view(db, plan, campaign_id, days), from_attributes=True
+    )
+
+
+@router.get("/campaign-call-plan")
+def preview_call_plan(
+    db: DbSession,
+    _: CanViewCampaigns,
+    start_date: date,
+    end_date: date,
+    patients: int = Query(ge=0, le=10000),
+    calling_window_start: time | None = None,
+    calling_window_end: time | None = None,
+    daily_call_limit: int | None = Query(None, ge=1, le=10000),
+    max_attempts: int | None = Query(None, ge=1, le=10),
+    campaign_id: str | None = None,
+    days: int = PLAN_DAYS,
+) -> CallPlanOut:
+    """The campaign form's preview: how `patients` new patients would be called next to the
+    running campaigns if the campaign were approved now. Nothing is saved. `campaign_id`: the
+    draft being edited, left out of the others."""
+    if end_date < start_date:
+        raise ApiError(422, "invalid_dates", "The end date must be on or after the start date")
+    settings = list_settings(db)
+    start = calling_window_start or time.fromisoformat(settings["calling_window_start"])
+    end = calling_window_end or time.fromisoformat(settings["calling_window_end"])
+    if end <= start:
+        raise ApiError(422, "invalid_calling_window", "The calling window must end after it starts")
+    campaign = PlanCampaign(
+        campaign_id or PREVIEW_ID,
+        start_date,
+        end_date,
+        start,
+        end,
+        daily_call_limit or int(settings["daily_call_limit"]),
+        max_attempts or int(settings["max_attempts"]),
+    )
+    plan = preview_plan(db, campaign, patients, utc_now(), show_days=days)
+    return CallPlanOut.model_validate(
+        campaign_view(db, plan, campaign.campaign_id, days), from_attributes=True
     )
 
 

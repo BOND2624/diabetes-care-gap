@@ -105,6 +105,12 @@ Coordinators and the Admin can add patients and care gaps.
     capacity is left; the server checks again) and **Remove** a patient (their open callbacks are
     cancelled, their past calls kept). A campaign always keeps at least one patient.
   - A green alert says how many more patients the free slots allow.
+  - **Agent call plan**: how the voice agent's call slots are shared with the other running
+    campaigns, day by day: calls made, callbacks, first calls and retries planned, the other
+    campaigns, the reserve kept for callbacks and retries, and free slots; click a day for its
+    calls. It also shows the patients to call, the calling days, the share of the agent and how many
+    patients won't fit before the end date. A campaign not running yet is shown as if approved now.
+    The same panel is on the **New campaign** form, recalculated as the dates, window and ticks change.
   - **Eligible** tab: outreach status, whether a slot fits them, **Pause / Resume** calls.
     **Excluded** tab: who cannot be called and why.
   - **Approve**, **Reject** with a reason (Admin); **Edit** while it is a draft.
@@ -175,7 +181,8 @@ A care-gap filter applies to the whole page.
   | Kidney test (lab) | Mon, Wed, Fri | 08:00, 09:00, 13:00 |
   | Primary care follow-up | Mon–Fri | 09:00, 11:00, 14:00, 16:00 |
 
-- **Agent Call Schedule**: the agent's day in **10-minute call slots**, one call per slot. Each
+- **Agent Call Schedule**: the agent's day in **10-minute call slots**, one call per slot, as the
+  agent call planner shares them out between the running campaigns (below). Each
   row shows the patient, campaign, type (Initial Outreach, Scheduled Callback, Rescheduled Call,
   Follow-up Call) and status (Scheduled, Ready, In Progress, Completed, Cancelled, Missed), or
   **Free**.
@@ -230,6 +237,12 @@ What is enforced in code, never left to the model alone:
 - Patients are never called if they prefer mail or said "stop calling me", outside the calling
   window, after the maximum calls, or sooner than the retry spacing.
 - One call per 10-minute slot in the agent's schedule; a call lasts at most 10 minutes.
+- The agent's slots are shared between the running campaigns by the **agent call planner**
+  ([backend/docs/agent-call-planner.md](backend/docs/agent-call-planner.md)): calls made and
+  callbacks never move; retries go first; 20 % of each day is kept for callbacks and retries; each
+  day's first calls are split by how many patients each campaign still has per calling day left,
+  within its daily call limit and calling window. Any change (a campaign approved, patients added,
+  removed or paused, a callback booked, a call unanswered, Settings) is in the next plan.
 - Nothing is booked without the patient's confirmation.
 - A campaign is completed automatically the night after its end date.
 - Every important action goes to the audit log.

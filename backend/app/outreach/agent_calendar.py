@@ -140,12 +140,17 @@ class Calendar:
     """The agent's schedule over a stretch of days, read once: which 10-minute slots are taken
     (one call each) and how many calls each hour already holds (the hourly limit)."""
 
-    def __init__(self, db: Session, first_day: date, ignore_item_id: str | None = None) -> None:
+    def __init__(
+        self,
+        db: Session,
+        first_day: date,
+        ignore_item_id: str | None = None,
+        days: int = LOOK_AHEAD_DAYS,
+    ) -> None:
         self._db = db
         self.cap = agent_calls_per_hour(db)
         begin = hour_start(first_day, 0)
-        self.taken = slots_taken(db, begin, begin + timedelta(days=LOOK_AHEAD_DAYS),
-                                 ignore_item_id)
+        self.taken = slots_taken(db, begin, begin + timedelta(days=days), ignore_item_id)
         self.per_hour: dict[datetime, int] = {}
         for slot, count in self.taken.items():
             hour = slot_of(slot).astimezone().replace(minute=0).astimezone(UTC)

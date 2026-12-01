@@ -170,6 +170,67 @@ export interface SlotAvailability {
   available: number;
 }
 
+/**
+ * The agent call planner's view of one campaign: how the voice agent's 10-minute call slots are
+ * shared with the other running campaigns, day by day (backend docs/agent-call-planner.md).
+ */
+export interface CallPlanDay {
+  day: string; // YYYY-MM-DD
+  slots: number; // the agent's 10-minute call slots that day (Settings calling window)
+  past: number; // of which already gone (today)
+  reserve: number; // kept free of first calls, for callbacks and retries
+  made: number; // this campaign: calls made (or in progress)
+  callbacks: number; // this campaign: callbacks booked
+  firstCalls: number; // this campaign: planned first calls
+  retries: number; // this campaign: planned retries
+  others: number; // the other campaigns' calls
+  free: number; // slots nobody has (the reserve included)
+  inCampaign: boolean; // a calling day inside the campaign's dates
+}
+
+export type PlannedCallKind = "first" | "retry";
+
+export interface CallPlanCall {
+  startsAt: string; // ISO, UTC
+  kind: PlannedCallKind;
+  patientToken: string | null; // null in the New campaign preview (patients not saved yet)
+}
+
+export interface CallPlanSharing {
+  campaignId: string;
+  campaignName: string;
+  planned: number; // its planned calls in the days shown
+}
+
+export interface CallPlan {
+  patientsToCall: number; // patients with a call still to make
+  planned: number; // of them, planned in the weeks ahead
+  firstCalls: number;
+  retries: number;
+  wontFit: number; // no free slot before the end date
+  later: number; // past the planning horizon: planned as the days come
+  firstCallDay: string | null;
+  lastCallDay: string | null;
+  callsPerDay: number;
+  shareOfAgent: number; // 0..1 of the agent's slots in the days shown
+  days: CallPlanDay[];
+  upcoming: CallPlanCall[];
+  sharingWith: CallPlanSharing[];
+}
+
+/** The New campaign form's preview: nothing is saved. */
+export interface CallPlanPreviewInput {
+  startDate: string;
+  endDate: string;
+  callingWindowStart: string; // HH:mm
+  callingWindowEnd: string;
+  dailyCallLimit: number;
+  maxAttempts: number;
+  patients: number;
+  /** The draft being edited, left out of the other campaigns. */
+  campaignId?: string;
+}
+
 /** A patient the New campaign form lists for the chosen care gap (nothing saved yet). */
 export interface EligiblePatient {
   patientToken: string; // the MRN

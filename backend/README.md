@@ -10,7 +10,7 @@ check at `/health`. Local work uses SQLite (`dev.db`); on Azure `DATABASE_URL` p
 | `app/core` | Settings (`config.py`), database session, security, errors, logging, redaction | no |
 | `app/api` | `routers/` (one per area), `schemas/` (Pydantic), `dependencies.py` (sign-in and permission checks) | no |
 | `app/access` | Sign-in, roles and permissions, users, audit log, system settings | no |
-| `app/outreach` | `models/`, campaigns, eligibility, call gates, batches, job queue, outcomes, worklist and auto-assignment, appointments and slots, `agent_calendar.py` (the agent's 10-minute call slots), `admin_email.py`, seed and clean | no |
+| `app/outreach` | `models/`, campaigns, eligibility, call gates, batches, job queue, outcomes, worklist and auto-assignment, appointments and slots, `agent_calendar.py` (the agent's 10-minute call slots), `call_planner.py` (shares the slots between campaigns), `admin_email.py`, seed and clean | no |
 | `app/conversation` | The approved-script agent (`orchestrator.py`, `nodes/`, `tools.py`, `recorder.py`, `worker.py`) and `live/`, which runs either engine for Chat and Browser call | no |
 | `app/voice_agent` | The realtime agent: `prompt.py`, `tools.py`, `safety_monitor.py`, `guardrails.py`, `greeting_gate.py`, `call_conduct.py`, `realtime/` (the Azure session) | no |
 | `app/telephony` | `contract.py` (the media-channel contract), `chat.py` (text), `browser.py` (audio from a web page) | no |
@@ -48,8 +48,8 @@ Copy-Item .env.example .env            # set DATABASE_URL=sqlite:///./dev.db
 
 | Job | Command | When | What it does |
 |---|---|---|---|
-| Daily calls | `python -m app.jobs daily-calls` | Each time in `DAILY_CALLS_AT` (default 09:00, 13:00, 17:00) | Makes the callbacks due now, then queues and makes the running campaigns' calls within the agent's hourly room (simulated dialer, approved-script agent); sends tomorrow's visit reminders |
-| Callbacks | *(scheduler only)* | The start of every calling hour | Makes the callbacks booked in the agent's calendar for that hour |
+| Daily calls | `python -m app.jobs daily-calls` | Each time in `DAILY_CALLS_AT` (default 09:00, 13:00, 17:00) | The same calls as the agent-calls run (simulated dialer, approved-script agent), and tomorrow's visit reminders |
+| Agent calls | `python -m app.jobs agent-calls` | Every 10 minutes of the calling window | Makes the callbacks due, then the call the agent call planner has for the slot under way ([docs/agent-call-planner.md](docs/agent-call-planner.md)) |
 | Nightly check | `python -m app.jobs nightly-closure` | `NIGHTLY_CLOSURE_AT` (default 02:00) | Follow-ups for past visits not marked attended, closes members whose care gaps are all closed, retries used up go to a person, completes campaigns past their end date |
 
 Every calling rule applies inside the jobs: campaign status and dates, the campaign's and the
@@ -59,7 +59,7 @@ patient's calling windows, the daily limit, attempts, retry spacing and opt-outs
   (server local time). If it starts late it runs a missed job once, not once per missed time.
 - **Cron / Task Scheduler / Azure Container Apps Jobs**: call the one-job commands.
 
-Each run is logged (`job.daily_calls`, `job.callbacks`, `job.nightly_closure`) with its counts,
+Each run is logged (`job.daily_calls`, `job.agent_calls`, `job.nightly_closure`) with its counts,
 and the scheduler reads that log, so a restart never repeats a run.
 
 ## The voice agent
@@ -105,7 +105,7 @@ All paths are under `/api/v1`. The server checks the permission on every route
 | Users (Admin) | `GET /users`, `POST /users/invite`, `PATCH /users/{id}`, `POST /users/{id}/reset-password`, `GET`/`PUT /users/{id}/permissions` |
 | Settings, audit | `GET`/`PUT /settings`, `GET /settings/health`, `GET /audit-events` |
 | Patients | `GET /patients`, `/patients/{id}`, `/patients/{id}/care-gaps`, `/patients/{id}/campaigns`, `/patients/{id}/call-history`; `POST /patients`, `/patients/import`, `/patients/{id}/care-gaps`; `PATCH /care-gaps/{id}`. Patient details are read-only |
-| Campaigns | `GET /campaigns`, `/campaigns/{id}`, `/campaigns/{id}/members`, `/campaigns/{id}/capacity`, `/campaigns/{id}/candidates`, `/campaign-eligibility`; `POST /campaigns`, `PATCH /campaigns/{id}`; `POST /campaigns/{id}/submit`, `/approve`, `/approve-and-start`, `/reject`, `/send-back`, `/reopen`, `/start`, `/complete`, `/build-members`, `/run-batch`, `/members`, `/members/remove`, `/add-slots`; `PUT /campaigns/{id}/selection`; `PATCH /campaign-members/{id}` |
+| Campaigns | `GET /campaigns`, `/campaigns/{id}`, `/campaigns/{id}/members`, `/campaigns/{id}/capacity`, `/campaigns/{id}/call-plan`, `/campaign-call-plan` (the form's preview), `/campaigns/{id}/candidates`, `/campaign-eligibility`; `POST /campaigns`, `PATCH /campaigns/{id}`; `POST /campaigns/{id}/submit`, `/approve`, `/approve-and-start`, `/reject`, `/send-back`, `/reopen`, `/start`, `/complete`, `/build-members`, `/run-batch`, `/members`, `/members/remove`, `/add-slots`; `PUT /campaigns/{id}/selection`; `PATCH /campaign-members/{id}` |
 | Chat | `GET /chat/threads`, `/chat/threads/{member_id}`; `POST /chat/threads/{member_id}/conversations`, `/chat/conversations/{id}/messages`, `/chat/conversations/{id}/end` |
 | Browser call | `WS /browser-call/ws` |
 | Calls and conversations | `GET /outreach-attempts`, `/call-outcomes`, `/conversations`, `/conversations/{id}`. The `POST`/`PATCH` routes here let an Admin write a call record by hand (for testing in Swagger) |

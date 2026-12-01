@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useApi } from "../../api/ApiContext";
-import type { AppSettings, Campaign, CampaignInput, CampaignOptions, EligiblePatient } from "../../api/types";
+import type {
+  AppSettings,
+  CallPlanPreviewInput,
+  Campaign,
+  CampaignInput,
+  CampaignOptions,
+  EligiblePatient,
+} from "../../api/types";
 import { AsyncView } from "../../components/AsyncView";
 import { Banner } from "../../components/Banner";
 import { FormField } from "../../components/FormField";
@@ -11,6 +18,7 @@ import { useAsync, type AsyncState } from "../../hooks/useAsync";
 import { formatDate, reasonLabel } from "../../lib/format";
 import { can } from "../../lib/permissions";
 import { useCurrentUser } from "../auth/AuthContext";
+import { AgentCallPlan } from "./AgentCallPlan";
 import {
   localToday,
   toCampaignInput,
@@ -64,6 +72,35 @@ export function CampaignFormPage() {
  * clinic that offers the visit (an eye exam needs the eye clinic), minus what running campaigns
  * already need, compared with the eligible patients below. Same count as the campaign page.
  */
+/**
+ * What the agent call plan needs from the form, or null until the dates, calling window and
+ * numbers are valid and at least one patient is ticked.
+ */
+function callPlanPreview(
+  values: CampaignFormValues,
+  patients: number,
+  campaignId: string | undefined,
+): CallPlanPreviewInput | null {
+  const dailyCallLimit = Number(values.dailyCallLimit);
+  const maxAttempts = Number(values.maxAttempts);
+  if (!values.startDate || !values.endDate || values.startDate > values.endDate) return null;
+  if (!values.callingWindowStart || !values.callingWindowEnd) return null;
+  if (values.callingWindowStart >= values.callingWindowEnd) return null;
+  if (!Number.isInteger(dailyCallLimit) || dailyCallLimit < 1) return null;
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 1) return null;
+  if (patients < 1) return null;
+  return {
+    startDate: values.startDate,
+    endDate: values.endDate,
+    callingWindowStart: values.callingWindowStart,
+    callingWindowEnd: values.callingWindowEnd,
+    dailyCallLimit,
+    maxAttempts,
+    patients,
+    campaignId,
+  };
+}
+
 function SlotPreview({
   startDate,
   endDate,
@@ -548,6 +585,7 @@ function CampaignForm({ options, campaign, defaults }: CampaignFormProps) {
           eligibleCount={eligible.status === "success" ? selected.size : undefined}
         />
       </div>
+      <AgentCallPlan preview={callPlanPreview(values, selected.size, campaign?.id)} />
 
       <EligiblePatients
         careGapCode={careGapCode}

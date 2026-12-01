@@ -101,6 +101,38 @@ const page = (items: unknown[]) => ({ items, total: items.length, page: 1, page_
 /** A minimal valid backend answer for each endpoint, so every mapping runs for real. */
 function wireFor(method: string, url: string): unknown {
   const path = url.split("?")[0] ?? "";
+  if (path.includes("/call-schedule/day")) return { day: "2026-12-07", slot_minutes: 10, slots: [] };
+  if (path.endsWith("/call-plan") || path.includes("/campaign-call-plan")) {
+    return {
+      patients_to_call: 3,
+      planned: 3,
+      first_calls: 2,
+      retries: 1,
+      wont_fit: 0,
+      later: 0,
+      first_call_day: "2026-12-07",
+      last_call_day: "2026-12-08",
+      calls_per_day: 1.5,
+      share_of_agent: 0.25,
+      days: [
+        {
+          day: "2026-12-07",
+          slots: 18,
+          past: 0,
+          reserve: 4,
+          made: 0,
+          callbacks: 0,
+          first_calls: 2,
+          retries: 0,
+          others: 5,
+          free: 11,
+          in_campaign: true,
+        },
+      ],
+      upcoming: [{ starts_at: "2026-12-07T09:00:00Z", kind: "retry", patient_id: "MRN-001" }],
+      sharing_with: [{ campaign_id: "c2", campaign_name: "Eye exams", planned: 5 }],
+    };
+  }
   if (path.endsWith("/auth/login")) {
     return { access_token: "tok", must_change_password: true, user_id: "u1", full_name: "Ann", role: "admin" };
   }
@@ -245,6 +277,8 @@ describe("createHttpApi", () => {
       [() => api.updateSettings(settings), "PUT", "/api/v1/settings"],
       [() => api.getDashboard({}), "GET", "/api/v1/dashboard/summary"],
       [() => api.exportCallsCsv({}), "GET", "/api/v1/dashboard/export/calls.csv"],
+      [() => api.getCampaignCallPlan("c1"), "GET", "/api/v1/campaigns/c1/call-plan"],
+      [() => api.getAgentDay("2026-12-07", "c1"), "GET", "/api/v1/call-schedule/day?date=2026-12-07&campaign_id=c1"],
     ];
 
     for (const [call, method, url] of calls) {
@@ -252,6 +286,38 @@ describe("createHttpApi", () => {
       await call();
       expect({ method: callOf().method, url: callOf().url }).toEqual({ method, url });
     }
+  });
+
+  it("maps the agent call plan and sends the form's preview as a query", async () => {
+    const plan = await api.previewCampaignCallPlan({
+      startDate: "2026-12-07",
+      endDate: "2026-12-18",
+      callingWindowStart: "09:00",
+      callingWindowEnd: "12:00",
+      dailyCallLimit: 50,
+      maxAttempts: 3,
+      patients: 3,
+    });
+    expect(callOf().url).toBe(
+      "/api/v1/campaign-call-plan?start_date=2026-12-07&end_date=2026-12-18&calling_window_start=09%3A00" +
+        "&calling_window_end=12%3A00&daily_call_limit=50&max_attempts=3&patients=3",
+    );
+    expect(plan.days[0]).toEqual({
+      day: "2026-12-07",
+      slots: 18,
+      past: 0,
+      reserve: 4,
+      made: 0,
+      callbacks: 0,
+      firstCalls: 2,
+      retries: 0,
+      others: 5,
+      free: 11,
+      inCampaign: true,
+    });
+    expect(plan.upcoming).toEqual([{ startsAt: "2026-12-07T09:00:00Z", kind: "retry", patientToken: "MRN-001" }]);
+    expect(plan.sharingWith).toEqual([{ campaignId: "c2", campaignName: "Eye exams", planned: 5 }]);
+    expect(plan.shareOfAgent).toBe(0.25);
   });
 
   it("maps the login answer to the signed-in user", async () => {

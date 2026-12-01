@@ -1,6 +1,8 @@
 import type {
   AddPatientsResult,
   AgentDaySchedule,
+  CallPlan,
+  CallPlanPreviewInput,
   CampaignSaved,
   WorklistAlerts,
   AppRole,
@@ -89,6 +91,10 @@ export interface ApiClient {
   setMemberWorkflow(memberId: string, status: WorkflowStatus): Promise<CampaignMember>;
   /** Eligible patients against free slots within the campaign's dates. */
   getCampaignCapacity(campaignId: string): Promise<CampaignCapacity>;
+  /** How the agent call planner shares the agent's call slots with this campaign, day by day. */
+  getCampaignCallPlan(campaignId: string): Promise<CallPlan>;
+  /** The same plan for a campaign being created (nothing saved). */
+  previewCampaignCallPlan(input: CallPlanPreviewInput): Promise<CallPlan>;
   /** Patients who could still be added to a campaign (members and the ineligible are marked). */
   listCampaignCandidates(campaignId: string): Promise<EligiblePatient[]>;
   /** Admin: adds patients while appointment capacity allows; the server checks the capacity again. */
@@ -115,7 +121,8 @@ export interface ApiClient {
   /** Chat: the patient hangs up; the conversation is saved like the end of a call. */
   endChat(conversationId: string, worklistItemId?: string): Promise<ChatReply>;
   /** The agent's own day, 10-minute slot by slot: what it checks before booking any call. */
-  getAgentDay(day: string): Promise<AgentDaySchedule>;
+  /** The agent's day slot by slot; `campaignId` keeps only that campaign's calls. */
+  getAgentDay(day: string, campaignId?: string): Promise<AgentDaySchedule>;
   /** Free appointment slots between two dates (inclusive), at clinics that offer these care gaps. */
   countFreeSlots(fromDate: string, toDate: string, careGapCodes: string[]): Promise<SlotAvailability>;
 

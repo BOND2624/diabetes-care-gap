@@ -7,8 +7,8 @@ already stored (no table of its own):
   Scheduled Callback   an open callback item with its time (the patient asked, or chose it in
                        the chat from the agent's free call times)
   Rescheduled Call     a callback whose time was moved by a coordinator
-  Initial Outreach     the agent's next free 10-minute slot for a patient not yet called
-  Follow-up Call       the next free slot for a patient to try again (attempts left, spacing
+  Initial Outreach     a patient not yet called, in the slot the call planner gives them
+  Follow-up Call       the planned retry for a patient to try again (attempts left, spacing
                        respected)
   ... and every call already placed, as Completed (or In progress while a chat is live).
 
@@ -29,26 +29,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.access.models import AuditEvent
-from app.access.system_settings import retry_spacing_hours
 from app.core.database import as_utc
-from app.outreach.agent_calendar import LOOK_AHEAD_DAYS, Calendar, call_slots, slot_of
-from app.outreach.call_gates import VERIFICATION_LOCK_HOURS, has_open_target_gap
-from app.outreach.enums import (
-    CampaignStatus,
-    EligibilityStatus,
-    OutcomeStatus,
-    WorkflowStatus,
-    WorklistItemType,
-    WorklistStatus,
-)
-from app.outreach.models import (
-    Campaign,
-    CampaignMember,
-    Conversation,
-    OutreachAttempt,
-    Patient,
-    WorklistItem,
-)
+from app.outreach.agent_calendar import call_slots, slot_of
+from app.outreach.call_planner import PlannedKind, agent_plan
+from app.outreach.enums import WorklistItemType, WorklistStatus
+from app.outreach.models import Conversation, OutreachAttempt, WorklistItem
 from app.outreach.worklist import RESCHEDULE_ACTION
 from app.reporting.context import member_context
 
@@ -172,97 +157,30 @@ def _placed_calls(
     return calls
 
 
-def _in_window(moment: time, start: time | None, end: time | None) -> bool:
-    if start is None or end is None:
-        return True
-    return start <= moment <= end
-
-
-def _next_slot(
-    calendar: Calendar, campaign: Campaign, patient: Patient, earliest: datetime, until: datetime
-) -> datetime | None:
-    """The agent's first free 10-minute slot from `earliest` that fits the campaign's dates and
-    calling window and the patient's own calling window."""
-    first_day = max(earliest.astimezone().date(), campaign.start_date)
-    for offset in range(LOOK_AHEAD_DAYS):
-        day = first_day + timedelta(days=offset)
-        if day > campaign.end_date:
-            return None
-        for slot in calendar.free_slots(day, earliest, patient):
-            if slot >= until:
-                return None
-            local = slot.astimezone().time()
-            if _in_window(local, campaign.calling_window_start, campaign.calling_window_end):
-                return slot
-    return None
-
-
 def _planned_calls(
     db: Session, start: datetime, end: datetime, now: datetime
 ) -> list[ScheduledCall]:
-    """The next call to each patient of a running campaign, each in the agent's next free
-    10-minute slot: after the callbacks and calls already in its calendar, and after the
-    patients planned before them (in MRN order), so no two calls share a slot."""
-    earliest_overall = max(start, now)
-    if earliest_overall >= end:
+    """The agent's planned calls (app.outreach.call_planner): each running campaign patient's
+    next call, first call or retry, in the slot the planner shares out to their campaign."""
+    if max(start, now) >= end:
         return []
-    spacing = timedelta(hours=retry_spacing_hours(db))
-    lock = timedelta(hours=VERIFICATION_LOCK_HOURS)
-    rows = db.execute(
-        select(CampaignMember, Campaign, Patient)
-        .join(Campaign, Campaign.campaign_id == CampaignMember.campaign_id)
-        .join(Patient, Patient.patient_id == CampaignMember.patient_id)
-        .where(
-            Campaign.status == CampaignStatus.RUNNING,
-            CampaignMember.eligibility_status == EligibilityStatus.ELIGIBLE,
-            CampaignMember.workflow_status == WorkflowStatus.OPEN,
+    days = (end.astimezone().date() - now.astimezone().date()).days + 1
+    plan = agent_plan(db, now, show_days=max(1, days))
+    return [
+        ScheduledCall(
+            campaign_member_id=call.campaign_member_id,
+            scheduled_at=call.slot,
+            call_type=(
+                CallType.FOLLOW_UP_CALL
+                if call.kind is PlannedKind.RETRY
+                else CallType.INITIAL_OUTREACH
+            ),
+            status=CallStatus.READY if call.slot <= now else CallStatus.SCHEDULED,
         )
-        .order_by(Patient.patient_id)
-    ).all()
-    member_ids = [member.campaign_member_id for member, _, _ in rows]
-    history: dict[str, list[OutreachAttempt]] = {}
-    for attempt in db.scalars(
-        select(OutreachAttempt)
-        .where(OutreachAttempt.campaign_member_id.in_(member_ids))
-        .order_by(OutreachAttempt.dialed_at)
-    ):
-        history.setdefault(attempt.campaign_member_id, []).append(attempt)
-    waiting_callback = set(
-        db.scalars(
-            select(WorklistItem.campaign_member_id).where(
-                WorklistItem.campaign_member_id.in_(member_ids),
-                WorklistItem.item_type == WorklistItemType.CALLBACK,
-                WorklistItem.status != WorklistStatus.RESOLVED,
-            )
-        )
-    )
-    calendar = Calendar(db, earliest_overall.astimezone().date())
-    planned = []
-    for member, campaign, patient in rows:
-        if member.campaign_member_id in waiting_callback:
-            continue  # its callback is listed instead
-        attempts = history.get(member.campaign_member_id, [])
-        if len(attempts) >= campaign.max_attempts or not has_open_target_gap(db, campaign, member):
-            continue
-        earliest = earliest_overall
-        if attempts:
-            last = attempts[-1]
-            earliest = max(earliest, as_utc(last.dialed_at) + spacing)
-            if last.outcome_status is OutcomeStatus.VERIFICATION_FAILED:
-                earliest = max(earliest, as_utc(last.dialed_at) + lock)
-        slot = _next_slot(calendar, campaign, patient, earliest, end)
-        if slot is None:
-            continue
-        calendar.take(slot)  # the agent's schedule now has this call: the next goes after it
-        planned.append(
-            ScheduledCall(
-                campaign_member_id=member.campaign_member_id,
-                scheduled_at=slot,
-                call_type=CallType.FOLLOW_UP_CALL if attempts else CallType.INITIAL_OUTREACH,
-                status=CallStatus.SCHEDULED,
-            )
-        )
-    return planned
+        for call in plan.calls
+        if call.campaign_member_id is not None and start <= call.slot < end
+    ]
+
 
 @dataclass(frozen=True)
 class CallScheduleRow:

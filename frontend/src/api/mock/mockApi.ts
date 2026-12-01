@@ -22,6 +22,7 @@ import type {
 import { PERMISSION_CATALOG, ROLE_DEFAULT_PERMISSIONS } from "../../lib/permissions";
 import { createMockChat, type BaseMockApi } from "./mockChat";
 import { runMockCall } from "./mockCall";
+import { localToday, planCalls, type PlanInputCampaign } from "./mockCallPlan";
 import { buildMockCallsCsv, buildMockDashboard } from "./mockDashboard";
 import {
   CLINIC_FOR_SERVICE,
@@ -101,6 +102,33 @@ export function createMockApi(options: { latencyMs?: number } = {}): ApiClient {
   const findUser = (userId: string) => find(state.users, userId, "User");
   const findCampaign = (campaignId: string) => find(state.campaigns, campaignId, "Campaign");
   const findWorklistItem = (itemId: string) => find(state.worklist, itemId, "Worklist item");
+
+  /** A campaign as the mock call planner needs it: its open, eligible patients not yet called. */
+  function planInput(campaign: Campaign): PlanInputCampaign {
+    const called = new Set(
+      state.worklist.filter((item) => item.type === "callback" && item.status !== "resolved").map((item) => item.memberId),
+    );
+    const patients = (state.members[campaign.id] ?? [])
+      .filter(
+        (member) =>
+          member.status === "eligible" &&
+          member.workflowStatus === "open" &&
+          member.memberStatus === "not_contacted" &&
+          !called.has(member.id),
+      )
+      .map((member) => member.patientToken)
+      .sort();
+    return {
+      id: campaign.id,
+      name: campaign.name,
+      startDate: campaign.startDate,
+      endDate: campaign.endDate,
+      callingWindowStart: campaign.callingWindowStart,
+      callingWindowEnd: campaign.callingWindowEnd,
+      dailyCallLimit: campaign.dailyCallLimit,
+      patients,
+    };
+  }
 
   /** As the backend's call schedule: the agent's calls on one day (the Agent Call Schedule). */
   function scheduledCalls(day: string): ScheduledCall[] {
@@ -614,6 +642,36 @@ export function createMockApi(options: { latencyMs?: number } = {}): ApiClient {
       }),
 
     // Same rules as the backend, except that the mock does not hold slots for other campaigns.
+    getCampaignCallPlan: (campaignId) =>
+      respond(() => {
+        currentUser();
+        const found = findCampaign(campaignId);
+        // As the backend: the running campaigns, plus this one as if approved now (not once it is
+        // completed or its dates have passed).
+        const today = localToday();
+        const others = state.campaigns.filter((c) => c.status === "running" && c.id !== campaignId && c.endDate >= today);
+        const group = found.status === "completed" || found.endDate < today ? others : [...others, found];
+        return planCalls(group.map(planInput), campaignId, state.settings);
+      }),
+    previewCampaignCallPlan: (input) =>
+      respond(() => {
+        currentUser();
+        if (input.endDate < input.startDate) throw new ApiError(422, "The end date must be on or after the start date");
+        const others = state.campaigns.filter(
+          (c) => c.status === "running" && c.id !== input.campaignId && c.endDate >= localToday(),
+        );
+        const preview: PlanInputCampaign = {
+          id: input.campaignId ?? "preview",
+          name: "This campaign",
+          startDate: input.startDate,
+          endDate: input.endDate,
+          callingWindowStart: input.callingWindowStart || state.settings.callingWindowStart,
+          callingWindowEnd: input.callingWindowEnd || state.settings.callingWindowEnd,
+          dailyCallLimit: input.dailyCallLimit || state.settings.dailyCallLimit,
+          patients: Array.from({ length: input.patients }, () => ""),
+        };
+        return planCalls([...others.map(planInput), preview], preview.id, state.settings);
+      }),
     getCampaignCapacity: (campaignId) =>
       respond(() => {
         currentUser();
@@ -910,9 +968,9 @@ export function createMockApi(options: { latencyMs?: number } = {}): ApiClient {
         audit(user.email, "patient_call.finish", `conversation ${id}`, outcome);
         return { conversationId: id, outcomeStatus: outcome, summary: `Outcome: ${outcome}.` };
       }),
-    getAgentDay: async (day) => {
+    getAgentDay: async (day, campaignId) => {
       // As the backend: the calling window in 10-minute slots, each free or with its call.
-      const calls = scheduledCalls(day);
+      const calls = scheduledCalls(day).filter((call) => !campaignId || call.campaignId === campaignId);
       const { callingWindowStart, callingWindowEnd } = state.settings;
       const [startHour = 8, startMinute = 0] = callingWindowStart.split(":").map(Number);
       const slots = [];
