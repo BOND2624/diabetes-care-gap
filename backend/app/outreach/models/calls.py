@@ -49,6 +49,8 @@ class Conversation(AuditColumns, Base):
     ai_avg_latency_ms: Mapped[int | None] = mapped_column(Integer)
     prompt_tokens: Mapped[int | None] = mapped_column(Integer)
     completion_tokens: Mapped[int | None] = mapped_column(Integer)
+    # Of prompt_tokens, how many the provider served from its prompt cache (cheaper and faster).
+    cached_prompt_tokens: Mapped[int | None] = mapped_column(Integer)
     # True when the token counts are an estimate (mock model), not what the provider reported.
     tokens_estimated: Mapped[bool | None] = mapped_column(Boolean)
     safety_check_passed: Mapped[bool | None] = mapped_column(Boolean)

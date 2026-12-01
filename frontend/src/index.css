@@ -1218,37 +1218,45 @@ tr.row-disabled input { cursor: not-allowed; }
 .plan-summary dd { margin: 0.15rem 0 0; font-weight: 600; font-size: 1.05rem; color: var(--slate-900); }
 .plan-summary dd .muted { font-weight: 400; font-size: 0.8rem; }
 .plan-sharing { font-size: 0.85rem; color: var(--slate-700); margin: 0.25rem 0 0.75rem; }
-.plan-days { display: flex; gap: 0.35rem; align-items: stretch; overflow-x: auto; padding-bottom: 0.25rem; }
-.plan-day-item { flex: 1 0 2.6rem; max-width: 4rem; display: flex; }
-.plan-day {
-  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 0.2rem;
-  height: 9.5rem; padding: 0.3rem 0.2rem; border: 1px solid transparent; border-radius: var(--radius);
-  background: none; font: inherit; color: inherit; cursor: default;
-}
-button.plan-day { cursor: pointer; }
-button.plan-day:hover, .plan-day-open { border-color: var(--blue-200); background: var(--blue-50); }
-.plan-day-outside { opacity: 0.45; }
-.plan-count { font-size: 0.75rem; font-weight: 600; color: var(--blue-800); min-height: 1em; }
-.plan-bar {
-  width: 100%; max-width: 1.75rem; display: flex; flex-direction: column-reverse; border-radius: 4px; overflow: hidden;
-  background: var(--slate-100); min-height: 0.75rem;
-}
-.plan-bar .seg { display: block; min-height: 2px; }
-.plan-day-label { display: flex; flex-direction: column; align-items: center; font-size: 0.7rem; color: var(--muted); line-height: 1.15; }
-.plan-day-label span:last-child { font-weight: 600; color: var(--slate-800); }
-.seg-made { background: var(--slate-700); }
-.seg-callback { background: var(--teal-600); }
-.seg-first { background: var(--blue-600); }
-.seg-retry { background: #d97706; }
-.seg-others { background: var(--slate-400); }
-.seg-reserve { background: repeating-linear-gradient(45deg, var(--slate-200), var(--slate-200) 3px, #fff 3px, #fff 6px); }
-.seg-free { background: var(--slate-100); }
-.plan-legend { display: flex; flex-wrap: wrap; gap: 0.35rem 0.9rem; list-style: none; padding: 0; margin: 0.5rem 0 0; font-size: 0.75rem; color: var(--muted); }
+.plan-legend { display: flex; flex-wrap: wrap; gap: 0.35rem 0.9rem; list-style: none; padding: 0; margin: 0 0 0.6rem; font-size: 0.75rem; color: var(--slate-700); }
 .plan-legend li { display: flex; align-items: center; gap: 0.3rem; }
-.plan-legend .swatch { width: 0.7rem; height: 0.7rem; border-radius: 2px; display: inline-block; border: 1px solid var(--border); }
+.plan-legend .swatch { width: 0.8rem; height: 0.8rem; border-radius: 2px; display: inline-block; }
+
+/* The timeline: a row per day, a cell per 10-minute slot. */
+.plan-timeline { overflow-x: auto; }
+.plan-hours, .plan-row { display: grid; grid-template-columns: 7.5rem minmax(18rem, 1fr) 4.5rem; align-items: center; gap: 0.5rem; }
+.plan-hours { font-size: 0.68rem; color: var(--muted); margin-bottom: 0.2rem; }
+.plan-hour-track { position: relative; height: 1em; }
+.plan-hour-track span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.plan-hour-track span:first-child { transform: none; }
+.plan-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
+.plan-row { padding: 2px 0; border-radius: var(--radius-sm); }
+.plan-row-open { background: var(--blue-50); }
+.plan-row-label {
+  display: flex; align-items: baseline; gap: 0.35rem; font: inherit; font-size: 0.8rem; font-weight: 600; color: var(--slate-800);
+  background: none; border: 0; padding: 0.15rem 0.3rem; text-align: left; border-radius: var(--radius-sm);
+}
+button.plan-row-label { cursor: pointer; }
+button.plan-row-label:hover { background: var(--slate-100); }
+.plan-row-label small { font-weight: 500; font-size: 0.68rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+.plan-row-past .plan-row-label > span { color: var(--slate-500); }
+.plan-row-outside .plan-cells { opacity: 0.45; }
+.plan-cells { display: flex; gap: 1px; height: 1.15rem; }
+.plan-cells .cell { flex: 1 1 0; min-width: 2px; border-radius: 1px; }
+.plan-row-count { font-size: 0.75rem; color: var(--slate-700); font-variant-numeric: tabular-nums; text-align: right; }
+.cell-made { background: var(--slate-700); }
+.cell-callback { background: var(--teal-600); }
+.cell-first { background: var(--blue-600); }
+.cell-retry { background: #d97706; }
+.cell-other { background: var(--slate-300); }
+.cell-free { background: var(--slate-100); box-shadow: inset 0 0 0 1px var(--slate-200); }
+.cell-missed { background: repeating-linear-gradient(135deg, #fecaca, #fecaca 2px, #fff1f2 2px, #fff1f2 4px); }
 .plan-upcoming ul, .plan-day-slots ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.25rem; }
 .plan-upcoming li, .plan-day-slots li { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; font-size: 0.85rem; padding: 0.3rem 0.5rem; border-radius: var(--radius-sm); background: var(--slate-25); }
 .plan-when { font-variant-numeric: tabular-nums; color: var(--slate-700); min-width: 8.5rem; }
 .plan-kind { font-size: 0.72rem; font-weight: 600; padding: 0.1rem 0.45rem; border-radius: 999px; background: var(--blue-50); color: var(--blue-700); }
 .plan-kind-retry { background: var(--warning-bg); color: var(--warning); }
 .plan-day-slots { margin-top: 0.75rem; border-top: 1px solid var(--border); }
+.call-patient { display: grid; grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr)); gap: 0.4rem 0.75rem; margin: 0; padding: 0.6rem 0.75rem; background: var(--slate-50); border: 1px solid var(--border); border-radius: var(--radius); }
+.call-patient dt { font-size: 0.72rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.call-patient dd { margin: 0.1rem 0 0; font-weight: 600; color: var(--slate-900); }

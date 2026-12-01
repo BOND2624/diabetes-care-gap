@@ -48,6 +48,13 @@ export function ConversationDetailPage() {
               <dt>Tokens (prompt / completion)</dt>
               <dd>
                 {conversation.promptTokens ?? "—"} / {conversation.completionTokens ?? "—"}
+                {conversation.promptTokens && conversation.cachedPromptTokens ? (
+                  <span className="muted">
+                    {" "}
+                    ({conversation.cachedPromptTokens} prompt tokens from the cache,{" "}
+                    {Math.round((conversation.cachedPromptTokens / conversation.promptTokens) * 100)}%)
+                  </span>
+                ) : null}
                 {conversation.tokensEstimated && <span className="muted"> (estimated: test model, not measured)</span>}
               </dd>
               <dt>Safety check</dt>

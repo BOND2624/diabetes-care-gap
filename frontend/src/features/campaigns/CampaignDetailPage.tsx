@@ -1,5 +1,5 @@
 import { useCallback, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useLocation, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useApi } from "../../api/ApiContext";
 import type {
   AddPatientsResult,
@@ -768,6 +768,8 @@ function useDraftDecision(campaign: Campaign, eligibleCount: number, onChanged: 
   const user = useCurrentUser();
   const { pending, error, run } = useAction();
   const [rejecting, setRejecting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const navigate = useNavigate();
   const [reason, setReason] = useState("");
   const [reasonError, setReasonError] = useState<string | undefined>();
   const [notice, setNotice] = useState<string | null>(null);
@@ -782,6 +784,14 @@ function useDraftDecision(campaign: Campaign, eligibleCount: number, onChanged: 
       setNotice("Campaign approved: it is running. Calls begin on its start date, inside the calling window.");
       onChanged();
     }
+  }
+
+  async function deleteIt() {
+    const deleted = await run(async () => {
+      await api.deleteCampaign(campaign.id);
+      return true;
+    });
+    if (deleted) navigate("/campaigns");
   }
 
   async function reject(event: FormEvent) {
@@ -821,6 +831,11 @@ function useDraftDecision(campaign: Campaign, eligibleCount: number, onChanged: 
           </button>
         </>
       )}
+      {isAdmin && (
+        <button type="button" className="btn btn-danger" disabled={pending || deleting} onClick={() => setDeleting(true)}>
+          Delete
+        </button>
+      )}
     </>
   );
 
@@ -833,6 +848,23 @@ function useDraftDecision(campaign: Campaign, eligibleCount: number, onChanged: 
       )}
       {!isAdmin && waiting && !campaign.sendBackReason && (
         <p className="muted">Waiting for an Admin to approve this campaign (which starts it) or reject it.</p>
+      )}
+      {deleting && (
+        <section className="card inline-form" aria-label="Delete the campaign">
+          <p>
+            <strong>Delete {campaign.name}?</strong> This permanently removes the campaign, its patient list, every call
+            and conversation, its Worklist items and its booked visits (their appointment slots become free again).
+            Patients and slots stay. It can't be undone.
+          </p>
+          <div className="form-actions">
+            <button type="button" className="btn btn-danger" disabled={pending} onClick={() => void deleteIt()}>
+              {pending ? "Deleting…" : "Delete the campaign"}
+            </button>
+            <button type="button" className="btn" disabled={pending} onClick={() => setDeleting(false)}>
+              Cancel
+            </button>
+          </div>
+        </section>
       )}
       {rejecting && (
         <form className="card inline-form" onSubmit={reject} aria-label="Reject" noValidate>
@@ -883,7 +915,7 @@ function MembersSection({
    */
   schedule: { over: boolean; withSlot: ReadonlySet<string>; withoutSlot: ReadonlySet<string> } | null;
   onChanged: () => void;
-  /** Add Patients (or Change patients): on the right of the Eligible / Excluded tabs. */
+  /** Add Patients (or Change patients): on the right of the patients tab. */
   actions?: ReactNode;
   /** The Add Patients or Change patients panel, when open: just under the tabs. */
   panel?: ReactNode;
@@ -891,10 +923,10 @@ function MembersSection({
   const api = useApi();
   const user = useCurrentUser();
   const { pending, error, run } = useAction();
-  const [tab, setTab] = useState("eligible");
+  // Only the patients the campaign calls: excluded patients are not shown on the campaign.
+  const tab = "eligible";
   const eligible = members.filter((member) => member.status === "eligible");
-  const excluded = members.filter((member) => member.status === "excluded");
-  const shown = tab === "eligible" ? eligible : excluded;
+  const shown = eligible;
   const canPause = can(user.role, "runCampaigns") && campaign.status !== "completed";
   // Only the Admin unselects a patient from a campaign that is calling (Change patients before).
   const canRemove = can(user.role, "approveCampaigns") && campaign.status === "running";
@@ -920,11 +952,8 @@ function MembersSection({
       <Tabs
         label="Members"
         activeId={tab}
-        onChange={setTab}
-        tabs={[
-          { id: "eligible", label: "Eligible", count: eligible.length },
-          { id: "excluded", label: "Excluded", count: excluded.length },
-        ]}
+        onChange={() => undefined}
+        tabs={[{ id: "eligible", label: "Patients", count: eligible.length }]}
         actions={actions}
       >
         {panel}

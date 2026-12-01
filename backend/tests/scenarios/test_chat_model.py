@@ -134,6 +134,38 @@ def test_a_tool_call_runs_in_the_code_and_its_result_goes_back_to_the_model(
     assert db.get(Conversation, conversation_id).verification_passed_at is not None
 
 
+def test_the_tokens_the_provider_served_from_its_prompt_cache_are_saved(
+    client: TestClient, db: Session, coordinator_headers: Headers, running: dict[str, object]
+) -> None:
+    cached = text(ASK_DOB)
+    cached["usage"]["prompt_tokens_details"] = {"cached_tokens": 768}
+    use_chat_model([cached])
+    conversation_id = start(client, coordinator_headers, running)["conversation_id"]
+    say(client, coordinator_headers, conversation_id, "yes this is me")
+    ended = say(client, coordinator_headers, conversation_id, "I'm having a heart attack")
+    assert ended["ended"] is True
+    db.expire_all()
+    conversation = db.get(Conversation, conversation_id)
+    assert (conversation.prompt_tokens, conversation.cached_prompt_tokens) == (900, 768)
+
+
+def test_every_call_sends_the_same_prompt_start_so_the_provider_can_cache_it() -> None:
+    from datetime import datetime
+
+    from app.voice_agent.prompt import build_system_prompt
+
+    shared = {"agent_name": "Asha", "organization_name": "Northside Primary Care",
+              "care_team_phone": "555-0100", "emergency_number": "911"}
+    dana = build_system_prompt(patient_first_name="Dana", now=datetime(2026, 12, 1, 9, 51),
+                               **shared)
+    elena = build_system_prompt(patient_first_name="Elena", now=datetime(2026, 12, 3, 14, 7),
+                                **shared)
+    split = dana.index("# THIS CALL")
+    assert dana[:split] == elena[:split]  # the cached part: everything before THIS CALL
+    assert split > 0.9 * len(dana) and "Dana" not in dana[:split]
+    assert "First name: Dana" in dana[split:] and "Tuesday 01 December 2026" in dana[split:]
+
+
 def test_when_the_chat_model_fails_the_patient_hears_the_fixed_line_and_the_call_ends(
     client: TestClient, coordinator_headers: Headers, running: dict[str, object]
 ) -> None:

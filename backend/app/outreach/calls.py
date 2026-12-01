@@ -264,6 +264,7 @@ def close_conversation(
     completion_tokens: int | None = None,
     safety_check_passed: bool | None = None,
     tokens_estimated: bool | None = None,
+    cached_prompt_tokens: int | None = None,
 ) -> Conversation:
     conversation = get_conversation(db, conversation_id)
     has_primary = db.scalar(
@@ -281,6 +282,7 @@ def close_conversation(
     conversation.ai_avg_latency_ms = ai_avg_latency_ms
     conversation.prompt_tokens = prompt_tokens
     conversation.completion_tokens = completion_tokens
+    conversation.cached_prompt_tokens = cached_prompt_tokens
     conversation.tokens_estimated = tokens_estimated
     conversation.safety_check_passed = safety_check_passed
     stamp(conversation, actor_id)

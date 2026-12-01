@@ -1,4 +1,4 @@
-import type { CallPlan, CallPlanDay } from "../types";
+import type { CallPlan, CallPlanDay, SlotState } from "../types";
 
 /**
  * The offline stand-in for the backend's agent call planner (app/outreach/call_planner.py), with
@@ -177,9 +177,17 @@ export function planCalls(
     if (i < SHOW_DAYS) {
       const onDay = placed.filter((p) => isoDay(new Date(p.at)) === day);
       const firstCalls = onDay.filter((p) => p.campaignId === campaignId).length;
+      const owner = new Map(onDay.map((p) => [p.at, p.campaignId]));
+      const states: SlotState[] = all.map((slot) => {
+        const who = owner.get(slot);
+        if (who === undefined) return slot < nowSlot ? "missed" : "free";
+        return who === campaignId ? "first" : "other";
+      });
       days.push({
         day,
         slots: all.length,
+        firstSlot: all.length ? new Date(all[0]!).toISOString() : null,
+        states,
         past,
         reserve: all.length ? reserve : 0,
         made: 0,
@@ -187,8 +195,10 @@ export function planCalls(
         firstCalls,
         retries: 0,
         others: onDay.length - firstCalls,
-        free: Math.max(0, all.length - past - onDay.length),
+        free: states.filter((state) => state === "free").length,
+        missed: states.filter((state) => state === "missed").length,
         inCampaign: Boolean(mine && mine.startDate <= day && day <= mine.endDate && isWorkday(day)),
+        isPast: false,
       });
     }
   }

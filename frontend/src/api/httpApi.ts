@@ -4,6 +4,7 @@ import type {
   CallPlan,
   CallType,
   PlannedCallKind,
+  SlotState,
   CampaignSaved,
   ChatChoice,
   EligiblePatient,
@@ -212,6 +213,7 @@ interface WireConversation {
   next_action: string | null;
   ai_avg_latency_ms: number | null;
   prompt_tokens: number | null;
+  cached_prompt_tokens?: number | null;
   completion_tokens: number | null;
   tokens_estimated?: boolean | null;
   safety_check_passed: boolean | null;
@@ -548,6 +550,7 @@ function toConversation(wire: WireConversation): ConversationSummary {
     nextAction: wire.next_action ?? "",
     aiLatencyMs: wire.ai_avg_latency_ms,
     promptTokens: wire.prompt_tokens,
+    cachedPromptTokens: wire.cached_prompt_tokens ?? null,
     completionTokens: wire.completion_tokens,
     tokensEstimated: wire.tokens_estimated ?? null,
     safetyCheckPassed: wire.safety_check_passed,
@@ -1014,6 +1017,9 @@ export function createHttpApi(): ApiClient {
         unscheduledMemberIds: wire.unscheduled_member_ids,
       };
     },
+    deleteCampaign: async (campaignId) => {
+      await request<Record<string, number>>("DELETE", `/campaigns/${id(campaignId)}`);
+    },
     getCampaignCallPlan: async (campaignId) =>
       toCallPlan(await request<WireCallPlan>("GET", `/campaigns/${id(campaignId)}/call-plan`)),
     previewCampaignCallPlan: async (input) =>
@@ -1283,6 +1289,8 @@ interface WireCallPlan {
   days: {
     day: string;
     slots: number;
+    first_slot: string | null;
+    states: SlotState[];
     past: number;
     reserve: number;
     made: number;
@@ -1291,7 +1299,9 @@ interface WireCallPlan {
     retries: number;
     others: number;
     free: number;
+    missed: number;
     in_campaign: boolean;
+    is_past: boolean;
   }[];
   upcoming: { starts_at: string; kind: PlannedCallKind; patient_id: string | null }[];
   sharing_with: { campaign_id: string; campaign_name: string; planned: number }[];
@@ -1312,6 +1322,8 @@ function toCallPlan(wire: WireCallPlan): CallPlan {
     days: wire.days.map((d) => ({
       day: d.day,
       slots: d.slots,
+      firstSlot: d.first_slot,
+      states: d.states,
       past: d.past,
       reserve: d.reserve,
       made: d.made,
@@ -1320,7 +1332,9 @@ function toCallPlan(wire: WireCallPlan): CallPlan {
       retries: d.retries,
       others: d.others,
       free: d.free,
+      missed: d.missed,
       inCampaign: d.in_campaign,
+      isPast: d.is_past,
     })),
     upcoming: wire.upcoming.map((c) => ({ startsAt: c.starts_at, kind: c.kind, patientToken: c.patient_id })),
     sharingWith: wire.sharing_with.map((c) => ({

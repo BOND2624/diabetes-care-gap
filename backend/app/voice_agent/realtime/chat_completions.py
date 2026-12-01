@@ -188,9 +188,11 @@ class ChatCompletionsConnection:
                  "arguments": function.get("arguments") or "{}"})
         done: dict = {"id": response_id}
         if usage:
+            cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
             done["usage"] = {"input_tokens": usage.get("prompt_tokens"),
                              "output_tokens": usage.get("completion_tokens"),
-                             "total_tokens": usage.get("total_tokens")}
+                             "total_tokens": usage.get("total_tokens"),
+                             "input_token_details": {"cached_tokens": cached or 0}}
         put({"type": "response.done", "response": done})
 
     async def events(self) -> AsyncIterator[dict]:

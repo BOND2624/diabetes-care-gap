@@ -118,6 +118,8 @@ function wireFor(method: string, url: string): unknown {
         {
           day: "2026-12-07",
           slots: 18,
+          first_slot: "2026-12-07T03:30:00Z",
+          states: ["first", "first", "free"],
           past: 0,
           reserve: 4,
           made: 0,
@@ -126,7 +128,9 @@ function wireFor(method: string, url: string): unknown {
           retries: 0,
           others: 5,
           free: 11,
+          missed: 0,
           in_campaign: true,
+          is_past: false,
         },
       ],
       upcoming: [{ starts_at: "2026-12-07T09:00:00Z", kind: "retry", patient_id: "MRN-001" }],
@@ -305,6 +309,8 @@ describe("createHttpApi", () => {
     expect(plan.days[0]).toEqual({
       day: "2026-12-07",
       slots: 18,
+      firstSlot: "2026-12-07T03:30:00Z",
+      states: ["first", "first", "free"],
       past: 0,
       reserve: 4,
       made: 0,
@@ -313,7 +319,9 @@ describe("createHttpApi", () => {
       retries: 0,
       others: 5,
       free: 11,
+      missed: 0,
       inCampaign: true,
+      isPast: false,
     });
     expect(plan.upcoming).toEqual([{ startsAt: "2026-12-07T09:00:00Z", kind: "retry", patientToken: "MRN-001" }]);
     expect(plan.sharingWith).toEqual([{ campaignId: "c2", campaignName: "Eye exams", planned: 5 }]);

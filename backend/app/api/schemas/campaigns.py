@@ -190,7 +190,10 @@ class CallPlanDayOut(BaseModel):
 
     day: date
     slots: int  # the agent's 10-minute call slots in the Settings calling window
-    past: int  # of which already gone (today)
+    first_slot: datetime | None  # start of the first slot; each next one is 10 minutes later
+    # One per slot: made, callback, first, retry (this campaign), other, free, missed (no call)
+    states: list[str]
+    past: int  # slots already gone
     reserve: int  # kept free of first calls, for callbacks and retries
     made: int  # this campaign's calls made (or in progress)
     callbacks: int  # this campaign's callbacks booked
@@ -198,7 +201,9 @@ class CallPlanDayOut(BaseModel):
     retries: int  # this campaign's planned retries
     others: int  # every other campaign's calls (made, callbacks, planned)
     free: int
+    missed: int  # slots that passed with no call
     in_campaign: bool
+    is_past: bool  # a day before today
 
 
 class CallPlanCallOut(BaseModel):

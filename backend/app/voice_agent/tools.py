@@ -357,6 +357,8 @@ class CallToolkit:
         self._offered_slots: dict[str, AppointmentSlot] = {}
         self._offered_times: list[AppointmentSlot] = []      # the free times of the date the patient chose
         self._times_offered_at = 0                          # transcript length when those times were offered
+        self._offered_days: list[date_type] = []            # the open days the patient was offered
+        self._days_offered_at = 0                           # transcript length when those days were offered
         self.choices: list[Choice] = []                      # buttons for the chat (dates, then times)
         self.pending_control: CallControl | None = None
         # A fixed line the CODE must say instead of the model's reply this turn: (line, end_call).
@@ -793,6 +795,10 @@ class CallToolkit:
             return existing
         now = self._clock()
         asked = sorted({day for day in (_parse_day(text) for text in [date, *(dates or [])]) if day})
+        # The day follows the patient's own words among the days offered, not the date the model chose.
+        said = self._patients_day() if asked else None
+        if isinstance(said, date_type) and said not in asked:
+            asked = [said]
         # A day the patient names is looked up even after the campaign's last day: the visit can be
         # later than the calls. Without one, the offers stay inside the campaign's days.
         through = asked[-1] if asked else None
@@ -805,6 +811,11 @@ class CallToolkit:
             self.choices = []
             return self._no_slots()
         open_days = list(by_day)
+        if isinstance(said, tuple) and all(day in by_day for day in said):
+            dated, named = said      # "Tuesday the third" when the 3rd is a Thursday: ask, never guess
+            return self._offer_days([dated, named], by_day,
+                                    say=f"Just to check: the {_ordinal_day(dated.day)} is a {dated:%A}, so did "
+                                        f"you mean {_day_name(dated)} or {_day_name(named)}?")
         if not asked:
             return self._offer_days(open_days[:_DATES_OFFERED], by_day)
         open_asked = [day for day in asked if day in by_day]
@@ -827,6 +838,8 @@ class CallToolkit:
 
     def _offer_days(self, days: list[date_type], by_day: dict[date_type, list[AppointmentSlot]],
                     say: str = "") -> dict:
+        self._offered_days = list(days)
+        self._days_offered_at = len(self._record.transcript)   # the patient's pick comes after this
         listed = [{"date": day.isoformat(), "spoken": _day_name(day),
                    "availability": availability_words(len(by_day[day]))} for day in days]
         self.choices = [Choice(f"{day.day} {day:%b}: {_slots(len(by_day[day]))}", _day_words(day), "date")
@@ -914,6 +927,25 @@ class CallToolkit:
                                     "scheduling team will call you as soon as a time opens up.",
                              "next": "Then thank them, say goodbye and call end_call."})
 
+    def _patients_day(self) -> date_type | tuple[date_type, date_type] | None:
+        """The day the PATIENT chose among the days offered, from their latest words since then; or
+        (the dated day, the named weekday) when those disagree ('Tuesday the third' and the 3rd is a
+        Thursday). None when they named none of the offered days."""
+        from app.conversation.nodes.picking import day_conflict, pick_day
+
+        if not self._offered_days:
+            return None
+        said = [entry.text for entry in self._record.transcript[self._days_offered_at:]
+                if entry.speaker == Speaker.PATIENT]
+        for text in reversed(said):
+            conflict = day_conflict(text, self._offered_days)
+            if conflict:
+                return conflict
+            index = pick_day(text, self._offered_days)
+            if index is not None:
+                return self._offered_days[index]
+        return None
+
     def _patients_choice(self) -> AppointmentSlot | None:
         """The time the PATIENT chose among the offered times, from their own words (or the button they
         clicked) since the times were offered; the latest choice wins. None if they named none."""
@@ -931,11 +963,20 @@ class CallToolkit:
         return None
 
     def book_appointment(self, slot_id: str) -> dict:
-        # What is booked follows the patient's own choice, not the id the model copied: with many
+        # What is booked follows the patient's own words, never the id the model copied: with many
         # times on offer, the model can pass the wrong one (the patient chose 11:00, 9:30 was booked).
+        # When their words name no offered time, nothing is booked and they are asked which one.
         chosen = self._patients_choice()
+        if chosen is None:
+            only = self._offered_times[0] if len(self._offered_times) == 1 else None
+            if only is None or only.slot_id != slot_id:
+                return {"error": "time_not_chosen_by_patient", "booked": False,
+                        "say": "Which of those times would you like?",
+                        "next": "Nothing is booked. Ask which of the offered times they would like, and book "
+                                "only a time the patient says themselves."}
+            chosen = only
         corrected_from = None
-        if chosen is not None and chosen.slot_id != slot_id:
+        if chosen.slot_id != slot_id:
             corrected_from, slot_id = slot_id, chosen.slot_id
         current = self._record.appointment
         if current and current.slot_id == slot_id:          # asked twice for the same slot: it IS booked
@@ -966,17 +1007,24 @@ class CallToolkit:
         self._pending_readback = booked
         if corrected_from is not None:
             self._record.safety_interventions.append("booking_matched_to_patients_choice")
+        # No reminder question: the day-before reminder goes out for every booked visit anyway.
+        help_with = ""
+        if self._record.barriers and not self._record.has_escalation(EscalationReason.BARRIER_SUPPORT):
+            help_with = " and ".join(_BARRIER_WORDS[barrier] for barrier in self._record.barriers)
         result = {"booked": True, "description": booked.spoken(self._zone_name),
-                  "next": "Read back exactly this date, time and place, then ASK if they'd like a reminder the day "
-                          "before. Only after they answer, save it with save_answer (needs_reminder, their words). "
-                          "Then thank them, say goodbye and call end_call."}
+                  "next": "Read back exactly this date, time and place. Do not ask about reminders. "
+                          + (f"Then ask once if they'd like someone from our team to help with {help_with} too. "
+                             if help_with else "")
+                          + "Then thank them, say goodbye and call end_call."}
         if changed_from:
             result["changed_from"] = changed_from
             result["next"] = f"Their booking was CHANGED from {changed_from}; that slot is released. " + result["next"]
         changed = "Okay, I've changed it. " if changed_from else ""
-        return self._speak(result, f"booked:{booked.slot_id}", f"{changed}You're all set for "
-                                                                f"{booked.spoken(self._zone_name)}. Would you like a "
-                                                                f"reminder the day before?")
+        booked_line = f"{changed}You're all set for {booked.spoken(self._zone_name)}."
+        if help_with:
+            return self._speak(result, "barrier_help", f"{booked_line} One more thing: you mentioned {help_with}. "
+                                                       f"Would you like someone from our team to help with that too?")
+        return self._speak(result, f"booked:{booked.slot_id}", f"{booked_line} {self._thanks_goodbye()}", end=True)
 
     def request_callback(self, preferred_time: str = "", preferred_datetime_iso: str = "", reason: str = "",
                          keep_requested_time: bool = False) -> dict:

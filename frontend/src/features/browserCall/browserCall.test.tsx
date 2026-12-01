@@ -192,6 +192,15 @@ describe("Browser call page", () => {
     expect(within(form).getByLabelText("Patient")).toBeDisabled(); // until a campaign is chosen
   });
 
+  it("shows the chosen patient's date of birth for reference", async () => {
+    const user = userEvent.setup();
+    renderApp({ route: "/chat/call", role: "campaign_coordinator" });
+    await choosePatient(user);
+    const panel = await screen.findByLabelText("Patient details");
+    expect(within(panel).getByText("Date of birth")).toBeInTheDocument();
+    expect(within(panel).getByText(/^[A-Z][a-z]{2} \d{1,2}, 19\d{2}$/)).toBeInTheDocument(); // "Jan 12, 1961"
+  });
+
   it("runs a whole call: sign-in, microphone audio out, the agent's voice and captions in, the result", async () => {
     const user = userEvent.setup();
     renderApp({ route: "/chat/call", role: "campaign_coordinator" });

@@ -43,7 +43,7 @@ from app.api.schemas.common import Page
 from app.conversation.worker import drain_queue
 from app.core.database import utc_now
 from app.core.errors import ApiError
-from app.outreach import campaigns
+from app.outreach import campaigns, clean
 from app.outreach.batches import queue_batch
 from app.outreach.call_planner import PREVIEW_ID, PlanCampaign, campaign_plan, preview_plan
 from app.outreach.eligibility import (
@@ -397,6 +397,14 @@ def approve(campaign_id: str, db: DbSession, admin: AdminOnly) -> CampaignOut:
 def approve_and_start(campaign_id: str, db: DbSession, admin: AdminOnly) -> CampaignOut:
     """Admin: approve a draft, which starts it (Draft -> Running)."""
     return _present(db, campaigns.approve_and_start(db, admin.user_id, campaign_id))
+
+
+@router.delete("/campaigns/{campaign_id}")
+def delete_campaign(campaign_id: str, db: DbSession, admin: AdminOnly) -> dict[str, int]:
+    """Admin only: deletes the campaign and everything it produced (patients list, calls,
+    Worklist items, appointments; their slots are freed). Patients and slots stay. Refused (409)
+    while one of its calls is in progress."""
+    return clean.delete_campaign(db, admin.user_id, campaign_id)
 
 
 @router.post("/campaigns/{campaign_id}/reject")

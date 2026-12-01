@@ -471,6 +471,7 @@ class RealtimeEngine:
             "ai_avg_latency_ms": round(sum(times) / len(times)) if times else None,
             "prompt_tokens": record.token_usage.get("input_tokens"),
             "completion_tokens": record.token_usage.get("output_tokens"),
+            "cached_prompt_tokens": record.token_usage.get("cached_input_tokens"),
             "tokens_estimated": False if record.token_usage else None,
             "safety_check_passed": not flagged or status is OutcomeStatus.ESCALATED,
         }

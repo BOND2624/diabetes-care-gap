@@ -7,7 +7,7 @@ import { FormField } from "../../components/FormField";
 import { Icon } from "../../components/Icon";
 import { PageHeader } from "../../components/PageHeader";
 import { useAsync } from "../../hooks/useAsync";
-import { humanize } from "../../lib/format";
+import { formatDate, humanize } from "../../lib/format";
 import { useBrowserCall, type CallPhase, type Caption } from "./useBrowserCall";
 
 const PHASE_LABEL: Record<CallPhase, string> = {
@@ -63,6 +63,12 @@ export function BrowserCallPage() {
   const patients = useAsync(loadPatients);
   const rows = patients.state.status === "success" ? patients.state.data : [];
   const chosen = rows.find((row) => row.memberId === memberId) ?? null;
+  // The chosen patient's details, for reference while playing them (the agent asks the date of birth).
+  const loadDetails = useCallback(
+    () => (memberId ? api.getChatThread(memberId) : Promise.resolve(null)),
+    [api, memberId],
+  );
+  const details = useAsync(loadDetails).state;
   const captionsEnd = useRef<HTMLLIElement | null>(null);
   const onCall = call.phase === "connecting" || call.phase === "live" || call.phase === "ending";
   const elapsed = useElapsed(call.startedAt, call.phase === "live");
@@ -148,6 +154,26 @@ export function BrowserCallPage() {
               )}
             </FormField>
             {chosen && !chosen.canChat && chosen.whyNot && <p className="field-error">{chosen.whyNot}</p>}
+            {chosen && details.status === "success" && details.data && (
+              <dl className="call-patient" aria-label="Patient details">
+                <div>
+                  <dt>Name</dt>
+                  <dd>{details.data.patient.fullName}</dd>
+                </div>
+                <div>
+                  <dt>MRN</dt>
+                  <dd>{chosen.patientToken}</dd>
+                </div>
+                <div>
+                  <dt>Date of birth</dt>
+                  <dd>{formatDate(details.data.patient.dateOfBirth)}</dd>
+                </div>
+                <div>
+                  <dt>ZIP code</dt>
+                  <dd>{details.data.patient.zipCode}</dd>
+                </div>
+              </dl>
+            )}
             {campaigns.status === "success" && campaigns.data.length === 0 && (
               <p className="muted">No campaign is running. Start one on the Campaigns page.</p>
             )}

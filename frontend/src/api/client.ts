@@ -86,6 +86,11 @@ export interface ApiClient {
   approveAndStartCampaign(campaignId: string): Promise<Campaign>;
   /** Admin: reject a draft with a reason; it stays a draft for the coordinator to fix. */
   rejectCampaign(campaignId: string, reason: string): Promise<Campaign>;
+  /**
+   * Admin: deletes the campaign and everything it produced (patients list, calls, Worklist items,
+   * appointments; their slots are freed). Patients and slots stay. Refused while a call is live.
+   */
+  deleteCampaign(campaignId: string): Promise<void>;
   updateCampaign(campaignId: string, input: CampaignInput): Promise<CampaignSaved>;
   listCampaignMembers(campaignId: string): Promise<CampaignMember[]>;
   setMemberWorkflow(memberId: string, status: WorkflowStatus): Promise<CampaignMember>;

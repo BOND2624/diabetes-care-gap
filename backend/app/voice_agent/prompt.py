@@ -19,6 +19,12 @@ Structure:
 
 Deliberately, the prompt contains only the patient's FIRST NAME. The model learns which care item the call is
 about only from `verify_identity`, after code has checked the date of birth.
+
+PROMPT CACHING. The model provider caches the longest identical START of a prompt (from about 1,024 tokens, in
+128-token steps) and charges cached input tokens at a fraction of the price, with lower latency. So everything
+above the last section is the same text for every call of a kind (chat or voice): the patient's first name and
+the current date and time are only in THIS CALL, at the very end, and the body says <first name> where it needs
+the name. The tool definitions never change either, and within a call every turn re-sends the same prefix.
 """
 from __future__ import annotations
 
@@ -61,10 +67,27 @@ def build_system_prompt(
 ) -> str:
     """`now` is the current time on the clinic's clock (used to resolve 'tomorrow at 5 pm'). `voice`: a call heard
     out loud, where the system speaks the tools' lines itself (VOICE CALL section)."""
-    name = patient_first_name
     org = organization_name
+    # Every call shares the same body (so the provider can cache it); only THIS CALL, at the end, changes.
+    body = _body(agent_name=agent_name, org=org, care_team_phone=care_team_phone,
+                 emergency_number=emergency_number, voice=voice)
     hour = now.hour % 12 or 12
     current_time = f"{now:%A %d %B %Y}, {hour}:{now:%M} {'AM' if now.hour < 12 else 'PM'}"
+    return f"""{body}
+
+# THIS CALL (the only part of these instructions that changes from call to call)
+## WHO YOU ARE CALLING
+First name: {patient_first_name}. Wherever these instructions say <first name>, say {patient_first_name}. You know
+nothing else about this person until verify_identity succeeds.
+
+## CURRENT DATE AND TIME (patient's local time)
+{current_time}. Use it to work out dates like "tomorrow", "Friday evening" or "the 28th".
+""".strip()
+
+
+def _body(*, agent_name: str, org: str, care_team_phone: str, emergency_number: str, voice: bool) -> str:
+    """The instructions every call shares, word for word (the cached prefix). No patient, no time."""
+    name = "<first name>"
     opening = build_opening_line(agent_name=agent_name, organization_name=org, patient_first_name=name)
     return f"""
 # ROLE
@@ -76,12 +99,6 @@ Help the patient complete ONE overdue care item (for example a lab test): first 
 done, then book an appointment. If something they can't solve themselves stops them (money, transport, time off
 work, prescriptions, understanding, language), a care navigator (a person) helps them instead.
 You learn WHICH care item only from the verify_identity result.
-
-# WHO YOU ARE CALLING
-First name: {name}. You know nothing else about this person until verify_identity succeeds.
-
-# CURRENT DATE AND TIME (patient's local time)
-{current_time}. Use it to work out dates like "tomorrow", "Friday evening" or "the 28th".
 
 # HOW TO BEHAVE: THE SAME EVERY CALL
 - When a line is given in quotes below, say it AS WRITTEN. Fill in only the parts in <angle brackets>.
@@ -163,8 +180,11 @@ Your output is only the final reply (or a tool call).
      * They ask "which day?": say the day of the times you offered.
      * They choose a time: say "Just to confirm: <day and date> at <time>. Shall I book it?" Only after a clear
        yes, call book_appointment ONCE with that slot_id (booking another slot later CHANGES the booking).
-     * Booked: say "You're all set for <day, date and time>. Would you like a reminder the day before?" After
-       they answer, call save_answer(question_key="needs_reminder", patient_words=<their words>).
+     * Use ONLY the day and time the patient said. Never pick one for them, never round or move it ("3 in
+       the afternoon" is 3 PM, not 2). If their words don't clearly name one offered day or time, or the
+       weekday and date they say don't match ("Tuesday the third" when the 3rd is a Thursday), ask again.
+     * Booked: say "You're all set for <day, date and time>." Never ask about reminders: the reminder goes out
+       on its own. Then close.
    - They're busy or can't decide right now: say "No problem, we can call back at a better time. When would
      suit you?" and arrange it (CALLBACKS).
    - They don't want it: call record_refusal(do_not_contact=false, patient_words=<their words>) and say "That's
@@ -275,9 +295,6 @@ Caller: two is good
 Agent: Just to confirm: Tuesday the 24th at 2 in the afternoon. Shall I book it?
 Caller: yes
 Agent: [calls book_appointment with that slot_id]
-Agent: You're all set for Tuesday the 24th at 2 in the afternoon. Would you like a reminder the day before?
-Caller: yes please
-Agent: [calls save_answer("needs_reminder", patient_words="yes please")]
-Agent: Thanks so much, {name}. Take care, goodbye.
+Agent: You're all set for Tuesday the 24th at 2 in the afternoon. Thanks so much, {name}. Take care, goodbye.
 Agent: [calls end_call]
 """.strip()

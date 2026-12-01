@@ -174,10 +174,15 @@ export interface SlotAvailability {
  * The agent call planner's view of one campaign: how the voice agent's 10-minute call slots are
  * shared with the other running campaigns, day by day (backend docs/agent-call-planner.md).
  */
+/** What happens in one 10-minute slot, as one campaign sees it. */
+export type SlotState = "made" | "callback" | "first" | "retry" | "other" | "free" | "missed";
+
 export interface CallPlanDay {
   day: string; // YYYY-MM-DD
   slots: number; // the agent's 10-minute call slots that day (Settings calling window)
-  past: number; // of which already gone (today)
+  firstSlot: string | null; // ISO start of the first slot; each next one is 10 minutes later
+  states: SlotState[]; // one per slot, in time order
+  past: number; // slots already gone
   reserve: number; // kept free of first calls, for callbacks and retries
   made: number; // this campaign: calls made (or in progress)
   callbacks: number; // this campaign: callbacks booked
@@ -185,7 +190,9 @@ export interface CallPlanDay {
   retries: number; // this campaign: planned retries
   others: number; // the other campaigns' calls
   free: number; // slots nobody has (the reserve included)
+  missed: number; // slots that passed with no call in them
   inCampaign: boolean; // a calling day inside the campaign's dates
+  isPast: boolean; // a day before today: what happened, not a plan
 }
 
 export type PlannedCallKind = "first" | "retry";
@@ -364,6 +371,8 @@ export interface ConversationSummary {
   nextAction: string;
   aiLatencyMs: number | null;
   promptTokens: number | null;
+  /** Of promptTokens, how many the model provider served from its prompt cache. */
+  cachedPromptTokens?: number | null;
   completionTokens: number | null;
   /** True when the token counts are an estimate, not what the model provider reported. */
   tokensEstimated: boolean | null;

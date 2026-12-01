@@ -93,7 +93,7 @@ describe("Campaigns screens", () => {
     await vi.waitFor(() => expect(details).toHaveTextContent("Kidney screening"));
     // Exactly the ticked patient is called.
     const members = screen.getByRole("region", { name: "Campaign members" });
-    expect(await within(members).findByRole("tab", { name: /Eligible 1/ })).toBeInTheDocument();
+    expect(await within(members).findByRole("tab", { name: /Patients 1/ })).toBeInTheDocument();
   });
   it("does not create a campaign that starts in the past", async () => {
     const user = userEvent.setup();
@@ -286,7 +286,7 @@ describe("Campaigns screens", () => {
     );
   });
 
-  it("puts Add Patients on the right of the Eligible / Excluded tabs, not in the page header", async () => {
+  it("puts Add Patients on the right of the patients tab, not in the page header", async () => {
     renderApp({ route: "/campaigns/c-1", role: "admin" });
     const members = await screen.findByRole("region", { name: "Campaign members" });
     const tabs = await within(members).findByRole("tablist", { name: "Members" });
@@ -304,15 +304,30 @@ describe("Campaigns screens", () => {
   });
 
 
-  it("shows eligible and excluded members with readable reasons", async () => {
-    const user = userEvent.setup();
+  it("shows only the patients the campaign calls, never the excluded ones", async () => {
     renderApp({ route: "/campaigns/c-1", role: "campaign_coordinator" });
 
     const tabs = await screen.findByRole("tablist", { name: "Members" });
-    expect(within(tabs).getByRole("tab", { name: "Eligible 32" })).toBeInTheDocument();
-    await user.click(within(tabs).getByRole("tab", { name: "Excluded 8" }));
-    expect(screen.getAllByText("Prefers mail").length).toBeGreaterThan(0);
-    expect(screen.queryByText(/voice consent/i)).not.toBeInTheDocument();
+    expect(within(tabs).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Patients 32"]);
+    expect(screen.queryByRole("tab", { name: /Excluded/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("Prefers mail")).not.toBeInTheDocument();
+  });
+
+  it("lets the Admin delete a campaign after confirming, and no one else", async () => {
+    const user = userEvent.setup();
+    const { api } = renderApp({ route: "/campaigns/c-1", role: "admin" });
+    await user.click(await screen.findByRole("button", { name: "Delete" }));
+    const confirm = screen.getByRole("region", { name: "Delete the campaign" });
+    expect(confirm).toHaveTextContent("It can't be undone.");
+    await user.click(within(confirm).getByRole("button", { name: "Delete the campaign" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Campaigns" })).toBeInTheDocument();
+    expect((await api.listCampaigns()).some((campaign) => campaign.id === "c-1")).toBe(false);
+  });
+
+  it("does not offer Delete to coordinators", async () => {
+    renderApp({ route: "/campaigns/c-1", role: "campaign_coordinator" });
+    await screen.findByRole("region", { name: "Campaign details" });
+    expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
   });
 
 

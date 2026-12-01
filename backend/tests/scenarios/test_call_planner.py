@@ -400,3 +400,22 @@ def test_the_campaign_page_and_the_form_get_the_plan(
         headers=coordinator_headers,
     )
     assert bad.status_code == 422
+
+
+def test_the_campaign_view_shows_each_slot_and_the_past_days_with_the_time_no_call_was_made(
+    db: Session,
+) -> None:
+    from app.reporting.call_plan import campaign_view
+
+    a, members = campaign(db, 3, start=MONDAY - timedelta(days=7))
+    friday = MONDAY - timedelta(days=3)
+    unanswered(db, members[0], datetime.combine(friday, time(10, 0)).astimezone())
+    view = campaign_view(db, campaign_plan(db, db.get(Campaign, a), NOW), a, 5)
+    past = [day for day in view.days if day.is_past]
+    assert [day.day for day in past] == [MONDAY - timedelta(days=n) for n in (7, 6, 5, 4, 3)]
+    last = past[-1]
+    assert last.states.count("made") == 1 and last.states[6] == "made"  # 10:00
+    assert last.missed == 17  # every other slot passed with no call
+    today = next(day for day in view.days if day.day == MONDAY)
+    assert today.missed == 0 and today.states[:2] == ["retry", "first"]
+    assert len(today.states) == today.slots == 18

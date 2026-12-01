@@ -77,3 +77,7 @@ class CallRecord:
     def add_token_usage(self, usage: dict) -> None:
         for key in ("input_tokens", "output_tokens", "total_tokens"):
             self.token_usage[key] = self.token_usage.get(key, 0) + int(usage.get(key, 0) or 0)
+        # The provider's prompt cache: input tokens it did not have to process again.
+        cached = (usage.get("input_token_details") or {}).get("cached_tokens")
+        self.token_usage["cached_input_tokens"] = (
+            self.token_usage.get("cached_input_tokens", 0) + int(cached or 0))

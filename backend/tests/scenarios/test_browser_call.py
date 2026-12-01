@@ -13,6 +13,8 @@ from __future__ import annotations
 import base64
 import time
 from collections.abc import Iterator
+from datetime import date
+from datetime import time as time_of_day
 
 import pytest
 from fastapi.testclient import TestClient
@@ -25,6 +27,7 @@ from app.core.security import create_token
 from app.outreach.enums import AppRole, OutcomeStatus, WorkflowStatus, WorklistItemType
 from app.outreach.models import (
     Appointment,
+    AppointmentSlot,
     CallOutcome,
     Conversation,
     ConversationTurn,
@@ -302,14 +305,13 @@ def test_the_agent_books_a_real_slot_and_the_call_is_saved_like_a_chat(
             [Tool("find_appointment_slots", {"date": "2030-01-10"})],
             [Say("Just to confirm: Thursday the 10th at 10 in the morning. Shall I book it?")],
             [Tool("book_appointment", {"slot_id": slot.slot_id})],
-            [Tool("save_answer", {"question_key": "needs_reminder", "patient_words": "no thanks"})],
         ],
     )
     messages = converse(
         client,
         patient(db, running),
         ["yes this is Alex", "May 17th 1960", "no I didn't know", "not really I just forgot",
-         "yes please", "Thursday the 10th", "10 in the morning", "yes", "no thanks"],
+         "yes please", "Thursday the 10th", "10 in the morning", "yes"],
     )
 
     started = messages[0]
@@ -329,9 +331,10 @@ def test_the_agent_books_a_real_slot_and_the_call_is_saved_like_a_chat(
     assert f"Okay. {REASON_QUESTION}" in agent
     assert f"Got it. {BOOK_QUESTION}" in agent
     assert any(text.startswith("The next open day is Thursday") for text in agent)  # code's offer
-    assert any(text.startswith("You're all set for Thursday, January 10th at 10 in the morning")
-               for text in agent)
-    assert agent[-1] == "Thanks so much, Alex. Take care, goodbye."
+    # Booked: no reminder question; the booked time, then goodbye, and the call ends.
+    assert agent[-1].startswith("You're all set for Thursday, January 10th at 10 in the morning")
+    assert agent[-1].endswith("Thanks so much, Alex. Take care, goodbye.")
+    assert not any("reminder" in text.lower() for text in agent)
     assert any(m["type"] == "hang_up" for m in messages)  # the code ended the call
 
     conversation = saved(db, messages)
@@ -351,6 +354,90 @@ def test_the_agent_books_a_real_slot_and_the_call_is_saved_like_a_chat(
     assert ended["summary"]["outcome_status"] == "appointment_scheduled"
     assert ended["summary"]["appointment"]
     assert "filler_dropped" in ended["summary"]["safety_interventions"]
+
+
+def _clinic_slot(db: Session, day: date, hour: int) -> AppointmentSlot:
+    slot = AppointmentSlot(
+        appointment_date=day,
+        start_time=time_of_day(hour),
+        end_time=time_of_day(hour, 30),
+        provider_name="Dr. Chen",
+        location="Northside Primary Care, 45 Oak Avenue",
+        service="eye_exam",
+    )
+    db.add(slot)
+    db.commit()
+    return slot
+
+
+def test_the_booking_follows_only_the_patients_own_day_and_time(
+    client: TestClient, db: Session, model: list, running: dict[str, object]
+) -> None:
+    """A real call (Dana, 1 Dec): the patient said "Tuesday the third" (the 3rd was a Thursday)
+    and "three in the afternoon", and 2 PM was booked. Now a weekday and a date that disagree are
+    asked about, a spoken time is understood, and the time the patient said is the one booked,
+    whatever slot the model passes."""
+    thursday, tuesday = date(2030, 1, 10), date(2030, 1, 15)
+    slots = {hour: _clinic_slot(db, thursday, hour) for hour in (9, 11, 14, 15)}
+    _clinic_slot(db, tuesday, 9)
+    use_model(
+        model,
+        [
+            [Say(IDENTITY_QUESTION)],
+            [Tool("verify_identity", {"date_of_birth": "May 17th 1960"})],
+            [Tool("save_answer", {"question_key": "aware_care_due", "patient_words": "yes"})],
+            [Tool("save_answer", {"question_key": "reason_not_done",
+                                  "patient_words": "I was just a bit busy"})],
+            SILENT,  # "yes": the code offers the open days
+            [Tool("find_appointment_slots", {"date": "2030-01-10"})],  # the model guesses Thursday
+            [Tool("find_appointment_slots", {"date": "2030-01-10"})],
+            [Say("Just to confirm: Thursday the 10th at 3 in the afternoon. Shall I book it?")],
+            [Tool("book_appointment", {"slot_id": slots[14].slot_id})],  # the model's wrong slot
+        ],
+    )
+    messages = converse(
+        client,
+        patient(db, running),
+        ["yes this is Alex", "May 17th 1960", "yes", "I was just a bit busy", "yes",
+         "Tuesday the tenth works.", "Thursday the tenth", "Three in the afternoon.", "Yes."],
+    )
+
+    agent = agent_lines(messages)
+    assert ("Just to check: the 10th is a Thursday, so did you mean Thursday the 10th or Tuesday "
+            "the 15th?") in agent
+    [appointment] = db.scalars(select(Appointment)).all()
+    assert appointment.slot_id == slots[15].slot_id  # 3 PM, as the patient said
+    assert agent[-1].startswith("You're all set for Thursday, January 10th at 3 in the afternoon")
+    assert not any("reminder" in text.lower() for text in agent)
+
+
+def test_nothing_is_booked_when_the_patient_named_no_time(
+    client: TestClient, db: Session, model: list, running: dict[str, object]
+) -> None:
+    thursday = date(2030, 1, 10)
+    slots = {hour: _clinic_slot(db, thursday, hour) for hour in (9, 11)}
+    use_model(
+        model,
+        [
+            [Say(IDENTITY_QUESTION)],
+            [Tool("verify_identity", {"date_of_birth": "May 17th 1960"})],
+            [Tool("save_answer", {"question_key": "aware_care_due", "patient_words": "yes"})],
+            [Tool("save_answer", {"question_key": "reason_not_done",
+                                  "patient_words": "I just forgot"})],
+            SILENT,
+            [Tool("find_appointment_slots", {"date": "2030-01-10"})],
+            [Tool("book_appointment", {"slot_id": slots[9].slot_id})],  # the model picks for them
+        ],
+    )
+    messages = converse(
+        client,
+        patient(db, running),
+        ["yes this is Alex", "May 17th 1960", "yes", "I just forgot", "yes", "Thursday",
+         "whatever you think is best"],
+        hang_up=True,
+    )
+    assert db.scalars(select(Appointment)).all() == []
+    assert "Which of those times would you like?" in agent_lines(messages)
 
 
 def test_a_barrier_a_booking_cannot_solve_goes_to_a_care_navigator_on_the_worklist(

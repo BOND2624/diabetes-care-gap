@@ -20,10 +20,19 @@ from app.jobs import (
 from app.outreach.models import OutreachAttempt
 
 
+def weekday_morning() -> datetime:
+    """Inside the Settings calling window (08:00-21:00) on a working day, whenever the tests run:
+    the agent call planner only plans calls there."""
+    day = date.today() + timedelta(days=1)
+    while day.weekday() >= 5:
+        day += timedelta(days=1)
+    return datetime.combine(day, time(10, 0)).astimezone()
+
+
 def test_daily_job_calls_every_running_campaign_and_logs_the_run(
     db: Session, running: dict[str, object]
 ) -> None:
-    result = run_daily_calls(db)
+    result = run_daily_calls(db, weekday_morning())
     db.commit()
     assert result == {
         "campaigns": 1,
@@ -43,10 +52,10 @@ def test_daily_job_calls_every_running_campaign_and_logs_the_run(
 def test_daily_job_respects_the_calling_rules_on_a_second_run(
     db: Session, running: dict[str, object]
 ) -> None:
-    run_daily_calls(db)
+    run_daily_calls(db, weekday_morning())
     db.commit()
     # Retry spacing (24 hours by default) stops the same patient being called again today.
-    assert run_daily_calls(db)["queued"] == 0
+    assert run_daily_calls(db, weekday_morning() + timedelta(minutes=10))["queued"] == 0
 
 
 def test_daily_job_with_nothing_running_does_nothing(db: Session) -> None:

@@ -61,6 +61,7 @@ class ConversationClose(BaseModel):
     completion_tokens: int | None = None
     safety_check_passed: bool | None = None
     tokens_estimated: bool | None = None  # true when the counts are not provider-reported
+    cached_prompt_tokens: int | None = None  # of prompt_tokens, served from the prompt cache
 
 
 class ConversationOut(OrmModel):
@@ -75,6 +76,7 @@ class ConversationOut(OrmModel):
     ai_avg_latency_ms: int | None
     prompt_tokens: int | None
     completion_tokens: int | None
+    cached_prompt_tokens: int | None = None  # of prompt_tokens, served from the prompt cache
     tokens_estimated: bool | None = None
     safety_check_passed: bool | None
     channel: str = "voice"  # "voice" (a call) or "chat" (the Chat screen)

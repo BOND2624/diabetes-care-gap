@@ -1,13 +1,34 @@
 import { useCallback, useEffect, useState } from "react";
 import { useApi } from "../../api/ApiContext";
-import type { AgentDaySchedule, CallPlan, CallPlanDay, CallPlanPreviewInput } from "../../api/types";
+import type {
+  AgentDaySchedule,
+  CallPlan,
+  CallPlanDay,
+  CallPlanPreviewInput,
+  SlotState,
+} from "../../api/types";
 import { useAsync } from "../../hooks/useAsync";
 import { formatClock, formatDate, formatPercent } from "../../lib/format";
 
+const SLOT_MS = 10 * 60_000;
+
+/** How each slot reads, in the legend and in each cell's tooltip. */
+const STATE_LABEL: Record<SlotState, string> = {
+  made: "Called",
+  callback: "Callback booked",
+  first: "First call planned",
+  retry: "Retry planned",
+  other: "Another campaign",
+  free: "Free",
+  missed: "Passed, no call",
+};
+const LEGEND: SlotState[] = ["made", "callback", "first", "retry", "other", "free", "missed"];
+
 /**
- * The agent call plan for one campaign: how the voice agent's 10-minute call slots are shared
- * with the other running campaigns, day by day (calls made, callbacks, planned first calls and
- * retries, other campaigns, the reserve kept for callbacks and retries, and free slots).
+ * The agent call plan for one campaign: the voice agent's day, one cell per 10-minute call slot,
+ * one row per day. Past days and the part of today already gone show what happened (calls made,
+ * and the time that passed with no call); the rest shows the plan (callbacks booked, first calls
+ * and retries planned, other campaigns' calls, and free slots).
  *
  * Give `campaignId` for a saved campaign (one not running yet is planned as if approved now), or
  * `preview` for the New campaign form (nothing saved). `version` reloads it after a change.
@@ -67,8 +88,8 @@ export function AgentCallPlan({
     <section className="card call-plan" aria-label="Agent call plan" aria-live="polite">
       <h2>Agent call plan</h2>
       <p className="card-subtitle">
-        The voice agent makes one call per 10-minute slot and shares its day with the other running campaigns.
-        {campaignId ? " The plan follows every change: new campaigns, patients added or paused, callbacks, retries." : ""}
+        The voice agent makes one call per 10-minute slot and shares its day with the other running campaigns. Each
+        row is a day, each cell a slot.
       </p>
       {body}
     </section>
@@ -87,27 +108,37 @@ function PlanBody({
   onOpenDay: (day: string) => void;
 }) {
   const days = plan.days.filter((day) => day.slots > 0);
-  const peak = Math.max(1, ...days.map((day) => day.slots - day.past));
   const others = plan.sharingWith.filter((other) => other.planned > 0);
-  if (plan.patientsToCall === 0 && plan.planned === 0) {
+  if (plan.patientsToCall === 0 && plan.planned === 0 && !days.some((day) => day.made > 0)) {
     return (
       <p className="muted">
         No calls to plan: every patient has been called or has a callback booked, or the campaign's dates have passed.
       </p>
     );
   }
+  const scale = days.find((day) => day.firstSlot) ?? null;
   return (
     <>
       <dl className="plan-summary">
         <div>
-          <dt>Patients to call</dt>
+          <dt>Patients still to call</dt>
           <dd>{plan.patientsToCall}</dd>
         </div>
         <div>
-          <dt>Planned</dt>
+          <dt>Calls planned</dt>
           <dd>
             {plan.planned}
             {plan.retries > 0 && <span className="muted"> ({plan.retries} retries)</span>}
+          </dd>
+        </div>
+        <div>
+          <dt>Calling days</dt>
+          <dd>
+            {plan.firstCallDay && plan.lastCallDay
+              ? plan.firstCallDay === plan.lastCallDay
+                ? shortDay(plan.firstCallDay)
+                : `${shortDay(plan.firstCallDay)} – ${shortDay(plan.lastCallDay)}`
+              : "—"}
           </dd>
         </div>
         <div>
@@ -115,17 +146,7 @@ function PlanBody({
           <dd>{plan.callsPerDay ? `~${plan.callsPerDay}` : "—"}</dd>
         </div>
         <div>
-          <dt>Calling days</dt>
-          <dd>
-            {plan.firstCallDay && plan.lastCallDay
-              ? plan.firstCallDay === plan.lastCallDay
-                ? formatDate(plan.firstCallDay)
-                : `${shortDay(plan.firstCallDay)} – ${shortDay(plan.lastCallDay)}`
-              : "—"}
-          </dd>
-        </div>
-        <div>
-          <dt>Share of the agent</dt>
+          <dt>Agent time it gets</dt>
           <dd>{formatPercent(plan.shareOfAgent)}</dd>
         </div>
       </dl>
@@ -145,30 +166,32 @@ function PlanBody({
       )}
       <p className="plan-sharing">
         {others.length === 0
-          ? "No other campaign is calling in these days: this campaign gets every free slot except the reserve."
-          : `Shares the agent with ${others.map((o) => `${o.campaignName} (${o.planned} calls)`).join(", ")}. Each day is split by how many patients each campaign still has per day left.`}
+          ? "No other campaign is calling in these days, so this campaign gets every free slot."
+          : `Shared with ${others.map((o) => `${o.campaignName} (${o.planned} calls)`).join(", ")}: each day is split by how many patients each campaign still has per day left.`}{" "}
+        About a fifth of each day is kept free for callbacks and retries.
       </p>
 
-      <div className="plan-days" role="list" aria-label="Calls per day">
-        {days.map((day) => (
-          <DayColumn
-            key={day.day}
-            day={day}
-            peak={peak}
-            open={openDay === day.day}
-            onOpen={campaignId ? () => onOpenDay(day.day) : undefined}
-          />
-        ))}
-      </div>
       <ul className="plan-legend" aria-label="Legend">
-        <li><span className="swatch seg-made" /> Calls made</li>
-        <li><span className="swatch seg-callback" /> Callbacks</li>
-        <li><span className="swatch seg-first" /> First calls planned</li>
-        <li><span className="swatch seg-retry" /> Retries planned</li>
-        <li><span className="swatch seg-others" /> Other campaigns</li>
-        <li><span className="swatch seg-reserve" /> Kept for callbacks and retries</li>
-        <li><span className="swatch seg-free" /> Free</li>
+        {LEGEND.map((state) => (
+          <li key={state}>
+            <span className={`swatch cell-${state}`} /> {STATE_LABEL[state]}
+          </li>
+        ))}
       </ul>
+
+      <div className="plan-timeline">
+        {scale && <HourScale day={scale} />}
+        <ul className="plan-rows" aria-label="The agent's days, slot by slot">
+          {days.map((day) => (
+            <DayRow
+              key={day.day}
+              day={day}
+              open={openDay === day.day}
+              onOpen={campaignId ? () => onOpenDay(day.day) : undefined}
+            />
+          ))}
+        </ul>
+      </div>
 
       {openDay && campaignId && <DaySlots campaignId={campaignId} day={openDay} />}
 
@@ -179,8 +202,7 @@ function PlanBody({
             {plan.upcoming.map((call) => (
               <li key={`${call.startsAt}-${call.patientToken ?? ""}`}>
                 <span className="plan-when">
-                  {shortDay(localDay(call.startsAt))}{" "}
-                  {formatClock(call.startsAt)}
+                  {shortDay(localDay(call.startsAt))} {formatClock(call.startsAt)}
                 </span>
                 <span>{call.patientToken ?? "New patient"}</span>
                 <span className={`plan-kind plan-kind-${call.kind}`}>{call.kind === "retry" ? "Retry" : "First call"}</span>
@@ -193,67 +215,78 @@ function PlanBody({
   );
 }
 
-function DayColumn({
-  day,
-  peak,
-  open,
-  onOpen,
-}: {
-  day: CallPlanDay;
-  peak: number;
-  open: boolean;
-  onOpen?: () => void;
-}) {
-  const left = Math.max(0, day.slots - day.past);
-  const mine = day.made + day.callbacks + day.firstCalls + day.retries;
-  const reserve = Math.min(day.reserve, day.free);
-  const segments: [string, number][] = [
-    ["seg-made", day.made],
-    ["seg-callback", day.callbacks],
-    ["seg-first", day.firstCalls],
-    ["seg-retry", day.retries],
-    ["seg-others", day.others],
-    ["seg-reserve", reserve],
-    ["seg-free", Math.max(0, day.free - reserve)],
-  ];
-  const label =
-    `${formatDate(day.day)}: ${mine} of this campaign's calls` +
-    (day.firstCalls ? `, ${day.firstCalls} first calls planned` : "") +
-    (day.retries ? `, ${day.retries} retries planned` : "") +
-    (day.callbacks ? `, ${day.callbacks} callbacks` : "") +
-    (day.made ? `, ${day.made} made` : "") +
-    `, ${day.others} for other campaigns, ${day.free} free of ${left} slots`;
-  const bar = (
-    <>
-      <span className="plan-count">{mine || ""}</span>
-      <span className="plan-bar" style={{ height: `${Math.max(12, (left / peak) * 100)}%` }} aria-hidden="true">
-        {segments.map(([kind, count]) =>
-          count > 0 ? <span key={kind} className={`seg ${kind}`} style={{ flexGrow: count }} /> : null,
-        )}
-      </span>
-      <span className="plan-day-label">
-        <span>{weekday(day.day)}</span>
-        <span>{dayOfMonth(day.day)}</span>
-      </span>
-    </>
-  );
-  const className = `plan-day${day.inCampaign ? "" : " plan-day-outside"}${open ? " plan-day-open" : ""}`;
+/** The hours along the top of the timeline (every day has the same calling window). */
+function HourScale({ day }: { day: CallPlanDay }) {
+  const start = new Date(day.firstSlot!).getTime();
+  const ticks: { label: string; left: number }[] = [];
+  for (let i = 0; i < day.slots; i += 1) {
+    const at = new Date(start + i * SLOT_MS);
+    if (at.getMinutes() === 0) ticks.push({ label: hourLabel(at), left: (i / day.slots) * 100 });
+  }
   return (
-    <div role="listitem" className="plan-day-item">
-      {onOpen ? (
-        <button type="button" className={className} aria-label={label} aria-expanded={open} onClick={onOpen}>
-          {bar}
-        </button>
-      ) : (
-        <div className={className} aria-label={label} title={label}>
-          {bar}
-        </div>
-      )}
+    <div className="plan-hours" aria-hidden="true">
+      <span className="plan-row-label" />
+      <span className="plan-hour-track">
+        {ticks.map((tick) => (
+          <span key={tick.label} style={{ left: `${tick.left}%` }}>
+            {tick.label}
+          </span>
+        ))}
+      </span>
+      <span className="plan-row-count" />
     </div>
   );
 }
 
-/** One day's slots for this campaign (the same rows as the Agent Call Schedule). */
+function DayRow({ day, open, onOpen }: { day: CallPlanDay; open: boolean; onOpen?: () => void }) {
+  const start = day.firstSlot ? new Date(day.firstSlot).getTime() : 0;
+  const isToday = day.day === localDay(new Date().toISOString());
+  const mine = day.made + day.callbacks + day.firstCalls + day.retries;
+  const summary = [
+    day.made && `${day.made} called`,
+    day.callbacks && `${day.callbacks} callbacks`,
+    day.firstCalls && `${day.firstCalls} first calls planned`,
+    day.retries && `${day.retries} retries planned`,
+    day.others && `${day.others} for other campaigns`,
+    day.free && `${day.free} free`,
+    day.missed && `${day.missed} passed with no call`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const label = (
+    <>
+      <span>{shortDay(day.day)}</span>
+      {day.isPast && <small>past</small>}
+      {isToday && <small>today</small>}
+    </>
+  );
+  const className = `plan-row${day.isPast ? " plan-row-past" : ""}${day.inCampaign ? "" : " plan-row-outside"}${
+    open ? " plan-row-open" : ""
+  }`;
+  return (
+    <li className={className} aria-label={`${formatDate(day.day)}: ${summary || "no slots"}`}>
+      {onOpen ? (
+        <button type="button" className="plan-row-label" aria-expanded={open} onClick={onOpen}>
+          {label}
+        </button>
+      ) : (
+        <span className="plan-row-label">{label}</span>
+      )}
+      <span className="plan-cells" aria-hidden="true">
+        {day.states.map((state, index) => (
+          <span
+            key={index}
+            className={`cell cell-${state}`}
+            title={`${formatClock(new Date(start + index * SLOT_MS).toISOString())} · ${STATE_LABEL[state]}`}
+          />
+        ))}
+      </span>
+      <span className="plan-row-count">{mine ? `${mine} ${mine === 1 ? "call" : "calls"}` : ""}</span>
+    </li>
+  );
+}
+
+/** One day's calls for this campaign (the same rows as the Agent Call Schedule). */
 function DaySlots({ campaignId, day }: { campaignId: string; day: string }) {
   const api = useApi();
   const load = useCallback(() => api.getAgentDay(day, campaignId), [api, day, campaignId]);
@@ -306,9 +339,10 @@ function useDebounced<T>(value: T, ms: number): T {
   return current;
 }
 
-const weekday = (day: string) =>
-  new Date(`${day}T00:00:00Z`).toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" });
-const dayOfMonth = (day: string) => String(Number(day.slice(8, 10)));
+const hourLabel = (at: Date) => {
+  const hour = at.getHours();
+  return `${hour % 12 === 0 ? 12 : hour % 12}${hour < 12 ? "a" : "p"}`;
+};
 const shortDay = (day: string) =>
   new Date(`${day}T00:00:00Z`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
 const localDay = (iso: string) => {

@@ -80,10 +80,11 @@ coordinator or Admin can act (extend the dates, widen the window, raise the hour
 
 - **Campaign form**: a small "Agent call plan" panel, recalculated as the dates, calling window
   and patient count change.
-- **Campaign page**: the same panel for the campaign: per-day bars (this campaign's calls made,
-  callbacks, first calls and retries planned; other campaigns; the reserve; free), a summary
-  (patients to call, last day of calls, won't fit, the campaigns sharing the agent), and a day's
-  slots when a day is clicked.
+- **Campaign page**: the same panel for the campaign: a timeline, one row per day and one cell per
+  10-minute slot (this campaign's calls made, callbacks, first calls and retries planned; other
+  campaigns' calls; free; and slots that passed with no call), with the campaign's last working
+  days before today so unused time shows; a summary (patients still to call, calling days, won't
+  fit, the campaigns sharing the agent); and a day's calls when a day is clicked.
 - **Appointments → Agent Call Schedule**: every campaign's calls, slot by slot (the same plan).
 
 API: `GET /campaigns/{id}/call-plan` and `GET /campaign-call-plan` (the form's preview).

@@ -105,15 +105,20 @@ Coordinators and the Admin can add patients and care gaps.
     capacity is left; the server checks again) and **Remove** a patient (their open callbacks are
     cancelled, their past calls kept). A campaign always keeps at least one patient.
   - A green alert says how many more patients the free slots allow.
-  - **Agent call plan**: how the voice agent's call slots are shared with the other running
-    campaigns, day by day: calls made, callbacks, first calls and retries planned, the other
-    campaigns, the reserve kept for callbacks and retries, and free slots; click a day for its
-    calls. It also shows the patients to call, the calling days, the share of the agent and how many
-    patients won't fit before the end date. A campaign not running yet is shown as if approved now.
-    The same panel is on the **New campaign** form, recalculated as the dates, window and ticks change.
-  - **Eligible** tab: outreach status, whether a slot fits them, **Pause / Resume** calls.
-    **Excluded** tab: who cannot be called and why.
+  - **Agent call plan**: the voice agent's days as a timeline, one row per day and one cell per
+    10-minute call slot: this campaign's calls made, callbacks, first calls and retries planned,
+    other campaigns' calls, free slots, and slots that passed with no call. The campaign's last
+    working days are shown too, so unused time is visible. Click a day for its calls. It also shows
+    the patients still to call, the calling days, the share of the agent and how many patients won't
+    fit before the end date. A campaign not running yet is shown as if approved now. The same panel
+    is on the **New campaign** form, recalculated as the dates, window and ticks change.
+  - **Patients** tab: the patients the campaign calls, with their outreach status, whether a slot
+    fits them, and **Pause / Resume** calls. Excluded patients are not shown on the campaign.
   - **Approve**, **Reject** with a reason (Admin); **Edit** while it is a draft.
+  - **Delete** (Admin, after confirming): removes the campaign and everything it produced (its
+    patient list, calls and conversations, Worklist items and booked visits, whose slots become free
+    again). Patients and slots stay; it's logged as `campaign.delete`. Not while one of its calls is
+    in progress.
 
 ### Chat (Campaign Coordinator, Admin; Worklist staff from their item)
 You type as the patient; the agent answers exactly as on a phone call, and everything is saved
@@ -135,7 +140,8 @@ You type as the patient; the agent answers exactly as on a phone call, and every
 ### Browser call (Campaign Coordinator, Admin)
 The voice agent calls a campaign patient **out loud** through the browser, and you answer as the
 patient. Choose a running campaign and a patient (the same list as the Chat; patients who can't be
-called now are greyed out), press **Start call**, and speak into the microphone. The agent
+called now are greyed out); the patient's name, MRN, **date of birth** and ZIP code are shown for
+reference, since the agent asks for them. Press **Start call**, and speak into the microphone. The agent
 answers in its own voice; live captions show exactly what it heard. You can hang up at any time.
 - It is the Chat's conversation, out loud: the same agent, the same decisions (prompt,
   code-checked tools, safety monitor, greeting and conduct gates), and the same records. The
@@ -223,7 +229,12 @@ What is enforced in code, never left to the model alone:
   both engines.
 - **Identity first**: no health details before the date of birth (and ZIP) check; three failed
   tries end the call with a 24-hour lock.
-- **Booking**: only after the patient's explicit yes, with the slot checked again.
+- **Booking**: only after the patient's explicit yes, with the slot checked again, and only the
+  day and time **the patient said** ("three in the afternoon" is 3 PM, whatever the model passes).
+  If their words name no offered time, nothing is booked and they are asked; a weekday and date
+  that disagree ("Tuesday the third" when the 3rd is a Thursday) are asked about, never guessed.
+- **No reminder question**: after booking the agent confirms the time and closes; the day-before
+  reminder goes out for every booked visit anyway.
 - **Conduct**: opt-outs honoured at any point, a person on request, one warning then a hang-up
   for abuse, the 10-minute limit.
 

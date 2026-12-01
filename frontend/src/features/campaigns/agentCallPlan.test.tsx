@@ -80,12 +80,26 @@ describe("the Agent call plan panel", () => {
     const plan = planCalls([campaign("c-1", 20), campaign("Eye exams", 20)], "c-1", SETTINGS, MONDAY);
     renderApp({ route: "/campaigns/c-1", role: "admin", api: { ...api, getCampaignCallPlan: async () => plan } });
     const panel = await screen.findByRole("region", { name: "Agent call plan" });
-    expect(await within(panel).findByText(/Shares the agent with Eye exams/)).toBeInTheDocument();
-    expect(await within(panel).findByText("Patients to call")).toBeInTheDocument();
-    const days = within(panel).getByRole("list", { name: "Calls per day" });
+    expect(await within(panel).findByText(/Shared with Eye exams/)).toBeInTheDocument();
+    expect(await within(panel).findByText("Patients still to call")).toBeInTheDocument();
+    const days = within(panel).getByRole("list", { name: "The agent's days, slot by slot" });
+    // One row per working day, read out as what happens in it.
+    const monday = within(days).getAllByRole("listitem")[0]!;
+    expect(monday.getAttribute("aria-label")).toMatch(/first calls planned, \d+ for other campaigns/);
     const [firstDay] = within(days).getAllByRole("button");
     await user.click(firstDay!);
     expect(firstDay).toHaveAttribute("aria-expanded", "true");
+    expect(await within(panel).findByLabelText(/^Calls on /)).toBeInTheDocument();
+  });
+
+  it("marks the slots of today that passed with no call", () => {
+    const afternoon = new Date(MONDAY);
+    afternoon.setHours(10, 5);
+    const plan = planCalls([campaign("A", 2)], "A", SETTINGS, afternoon);
+    const today = onMonday(plan)!;
+    expect(today.states.slice(0, 6)).toEqual(["missed", "missed", "missed", "missed", "missed", "missed"]);
+    expect(today.states.slice(6, 8)).toEqual(["first", "first"]);
+    expect(today.missed).toBe(6);
   });
 
   it("shows a warning when patients will not fit", async () => {

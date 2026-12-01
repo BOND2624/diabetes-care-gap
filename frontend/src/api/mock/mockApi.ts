@@ -585,6 +585,26 @@ export function createMockApi(options: { latencyMs?: number } = {}): ApiClient {
         return existing;
       }),
 
+    deleteCampaign: (campaignId) =>
+      respond(() => {
+        const user = requireRole("admin");
+        const existing = findCampaign(campaignId);
+        const memberIds = new Set((state.members[campaignId] ?? []).map((member) => member.id));
+        // As the backend: its visits' slots are free again and their care gaps open again.
+        for (const visit of state.appointments.filter((a) => memberIds.has(a.memberId))) {
+          const slot = state.slots.find((candidate) => candidate.id === visit.slotId);
+          if (slot) slot.status = "available";
+          const gap = state.careGaps.find((candidate) => candidate.id === visit.careGapId);
+          if (gap && gap.status === "appointment_pending") gap.status = "open";
+        }
+        state.appointments = state.appointments.filter((a) => !memberIds.has(a.memberId));
+        state.worklist = state.worklist.filter((item) => !memberIds.has(item.memberId));
+        state.attempts = state.attempts.filter((attempt) => !memberIds.has(attempt.memberId));
+        state.conversations = state.conversations.filter((c) => c.campaignId !== campaignId);
+        delete state.members[campaignId];
+        state.campaigns = state.campaigns.filter((campaign) => campaign.id !== campaignId);
+        audit(user.email, "campaign.delete", `campaign ${existing.id}`, existing.name);
+      }),
     rejectCampaign: (campaignId, reason) =>
       respond(() => {
         const user = requireRole("admin");
