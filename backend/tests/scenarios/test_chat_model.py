@@ -19,7 +19,10 @@ from app.conversation.live import service as live
 from app.conversation.live.realtime_engine import RealtimeEngine, callback_hours
 from app.outreach.models import Conversation
 from app.voice_agent.config import ChatModelSettings, agent_settings
-from app.voice_agent.realtime.chat_completions import ChatCompletionsConnection, azure_chat_connector
+from app.voice_agent.realtime.chat_completions import (
+    ChatCompletionsConnection,
+    azure_chat_connector,
+)
 from tests.scenarios.test_chat import say, start
 
 Headers = dict[str, str]
@@ -39,7 +42,7 @@ def tool(name: str, arguments: dict, call_id: str = "call_1") -> dict:
 
 
 class FakeAzure:
-    """Answers each chat-completions request with the next scripted reply, and keeps the requests."""
+    """Answers each chat-completions request with the next scripted reply; keeps the requests."""
 
     def __init__(self, replies: list[dict | int]) -> None:
         self.replies = list(replies)

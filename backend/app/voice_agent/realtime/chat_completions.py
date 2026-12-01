@@ -103,6 +103,15 @@ class ChatCompletionsConnection:
             self._emit_reply(response_id, words, [], None, announced=False)
             return
         self._pending = asyncio.create_task(self._complete(response_id))
+        self._pending.add_done_callback(lambda task: self._cancelled_before_start(task, response_id))
+
+    def _cancelled_before_start(self, task: asyncio.Task, response_id: str) -> None:
+        """A request cancelled before it began never ran `_complete`, so it said nothing: answer for it,
+        as the realtime API would, so the session (waiting for response.done) is never left hanging."""
+        if task.cancelled():
+            self._events.put_nowait({"type": "response.created", "response": {"id": response_id}})
+            self._events.put_nowait({"type": "response.done",
+                                     "response": {"id": response_id, "status": "cancelled"}})
 
     # ------------------------------------------------------------------ one request
     async def _complete(self, response_id: str) -> None:

@@ -147,6 +147,8 @@ async def browser_call_socket(websocket: WebSocket, db: DbSession) -> None:
         with contextlib.suppress(Exception):
             await asyncio.wait_for(writer, timeout=5)
         reader.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await reader
         try:
             service.finish_voice_call(db, actor_id, call)
             db.commit()

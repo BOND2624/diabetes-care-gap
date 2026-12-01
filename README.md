@@ -135,6 +135,9 @@ answers in its own voice; live captions show exactly what it heard. You can hang
   code-checked tools, safety monitor, greeting and conduct gates), and the same records. The
   date of birth is checked against the patient's file, visits are booked in the real slots, and
   outcomes, Worklist items, callbacks and the Admin email are saved exactly as after a chat.
+- Out loud, the code keeps the call on script: it speaks every step's approved line itself (the
+  model only chooses the action), answers a plain yes / no / "not now" at its own questions, and
+  never plays filler ("let me check…") or a question the patient already answered.
 - It is saved as it goes, so other screens follow it live. At the end it shows the saved
   outcome and the next step, with a link to the conversation.
 - A patient on a browser call can't be opened in the Chat at the same time (and the other way

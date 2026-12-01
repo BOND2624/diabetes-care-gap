@@ -13,6 +13,15 @@ On the way, every piece of the conversation passes through code:
 
 Turn discipline (text mode): exactly ONE agent reply per patient turn. Responses the model
 starts on its own are cancelled, and multiple text blocks in one response are joined.
+
+Voice calls (audio mode) get the same discipline, out loud:
+  * each reply's audio is HELD until its transcript shows a real sentence: acknowledgements and narration
+    ("Sure, thanks for that. Let me think for a moment.") are never played on their own or before a tool call,
+    a question the patient already answered is re-asked, and a reply with narration in the middle is said
+    again without it;
+  * the line a tool returns ("say") is spoken by the code, word for word, and the call ends where the tool says
+    it ends; the model only chooses the tool;
+  * a yes / no / "not now" at the code's fixed questions is answered by the code (`CallToolkit.flow_gate`).
 """
 from __future__ import annotations
 
@@ -119,6 +128,13 @@ class RealtimeAgentSession:
         self._greeting_audio_seconds = 0.0
         self._greeting_started: float | None = None
         self._listening_from = 0.0
+        # Voice calls: the code speaks tools' lines and checks each reply before it is played (see the top).
+        self._speaks_lines = channel.modality == Modality.AUDIO
+        self._tool_lines: list[str] = []          # tools' lines from this response, said when it is done
+        self._gate = "open"                       # this response's audio: held | open | dropped | interrupted
+        self._held_audio: list[str] = []
+        self._heard = ""                          # what the patient heard of this response
+        self._revoice: str | None = None          # a reply with narration in it: said again, cleaned
 
     # ------------------------------------------------------------------ lifecycle
     async def run(self) -> None:
@@ -230,8 +246,8 @@ class RealtimeAgentSession:
         elif kind in protocol.AGENT_TEXT_DONE:
             await self._on_agent_text_done(event.get("text", ""))
         elif kind in protocol.AGENT_TRANSCRIPT_DONE:
-            if not self._suppressing and not self._delivering:
-                await self._log_line(Speaker.AGENT, event.get("transcript", ""))
+            if not self._suppressing:
+                await self._on_agent_speech_done(event.get("transcript", ""))
         elif kind in protocol.PATIENT_TRANSCRIPT_DONE:
             self._utterances_without_transcript = 0
             await self._on_patient_transcript(event.get("transcript", ""))
@@ -242,6 +258,8 @@ class RealtimeAgentSession:
                                f"in .env. Until it works, captions and safety checks on what you say are off.")
         elif kind in protocol.PATIENT_STARTED_SPEAKING:
             await self._channel.clear_playback()                   # barge-in: stop talking over the patient
+            if self._gate == "held":                               # what wasn't played yet never will be
+                self._held_audio, self._gate = [], "interrupted"
         elif kind in protocol.PATIENT_STOPPED_SPEAKING:
             self._waiting_since = time.perf_counter()
             self._utterances_without_transcript += 1
@@ -270,6 +288,10 @@ class RealtimeAgentSession:
             return
         self._requested_responses = max(0, self._requested_responses - 1)
         self._response_active = True   # audio mode: the server starts responses itself when the patient stops talking
+        if self._speaks_lines:
+            # The greeting and the code's own lines are played as they come; the model's replies are checked first.
+            self._gate = "open" if (self._delivering or not self._greeting_done) else "held"
+            self._held_audio, self._heard, self._revoice = [], "", None
 
     def _hears_patient(self) -> bool:
         return self._greeting_done and time.monotonic() >= self._listening_from
@@ -295,7 +317,10 @@ class RealtimeAgentSession:
 
     async def _on_agent_audio(self, payload: str) -> None:
         self._count_greeting_audio(payload)
-        if self._suppressing:
+        if self._suppressing or self._gate in ("dropped", "interrupted"):
+            return
+        if self._gate == "held":
+            self._held_audio.append(payload)
             return
         self._record_latency()
         await self._channel.send_agent_audio(payload)
@@ -303,22 +328,27 @@ class RealtimeAgentSession:
     async def _on_agent_text_delta(self, delta: str) -> None:
         if self._suppressing:
             return
-        self._record_latency()
+        if not self._speaks_lines:
+            self._record_latency()
         self._agent_text += delta
         if self._delivering is None:
             intervention = self._monitor.check_agent(self._agent_text)
             if intervention:
                 await self._intervene(intervention, blocked_text=self._agent_text)
+                return
+        if self._gate == "held":
+            await self._judge_reply(final=False)
 
     async def _on_agent_text_done(self, text: str) -> None:
         """Text mode: a checked block of text. It is sent when the whole response is done."""
         if self._suppressing:
             return
         text = (text or self._agent_text).strip()
-        self._agent_text = ""
         if self._channel.modality == Modality.AUDIO:   # audio calls: the spoken audio already went out
-            await self._log_line(Speaker.AGENT, text)
+            await self._on_agent_speech_done(text)
+            self._agent_text = ""
             return
+        self._agent_text = ""
         intervention = self._monitor.check_agent(text)
         if intervention:
             await self._intervene(intervention, blocked_text=text)
@@ -353,20 +383,50 @@ class RealtimeAgentSession:
 
     async def _on_patient_transcript(self, text: str) -> None:
         """Audio mode: the model's transcript of what the patient just said."""
+        self._nudges = 0
         await self._log_line(Speaker.PATIENT, text)
         intervention = (self._monitor.check_patient(text) or self._greeting_intervention(text)
-                        or self._conduct_intervention(text))
+                        or self._conduct_intervention(text) or self._flow_intervention(text))
         if intervention:
             await self._intervene(intervention)
+
+    def _flow_intervention(self, text: str) -> Intervention | None:
+        """Voice call: yes / no / "not now" at one of the code's fixed questions: code answers and acts."""
+        answer = self._toolkit.flow_gate(text)
+        if answer is None:
+            return None
+        line, end_call, note = answer
+        control = self._toolkit.pending_control
+        if control:
+            self._closing_control = control
+        return Intervention(InterventionKind.FLOW, line, end_call=end_call, reason=note,
+                            transfer=control == CallControl.TRANSFER_TO_HUMAN)
 
     async def _on_tool_call(self, event: dict) -> None:
         if self._suppressing:
             return
+        if self._gate == "held":                  # whatever came before a tool call was a preamble: never played
+            self._drop_held(filler=bool(self._agent_text.strip()))
         result = self._toolkit.execute(event.get("name", ""), event.get("arguments", "{}"))
+        if self._speaks_lines and result.get("say"):
+            # A voice call: the code says the tool's line itself, word for word, once this response is done.
+            line = result.pop("say")
+            self._tool_lines.append(line)
+            ending = self._toolkit.pending_control is not None
+            result["said_to_patient"] = line
+            result["next"] = ("The system is saying this to the patient in your voice; never repeat it. "
+                              + ("The call is ending: say nothing more." if ending else
+                                 "Say nothing more now. Wait for their answer, then carry on from there."))
         await self._model.send(protocol.tool_result(event.get("call_id", ""), json.dumps(result)))
         self._tool_results_pending = True
 
     async def _on_response_done(self, event: dict) -> None:
+        if self._gate == "held" and self._held_audio and not self._agent_text.strip():
+            # Voice audio with no transcript to check (transcription of the agent's speech missing): played
+            # rather than leaving the patient in silence.
+            held, self._held_audio, self._gate = self._held_audio, [], "open"
+            for payload in held:
+                await self._channel.send_agent_audio(payload)
         self._response_active = False
         self._greeting_finished()
         self._agent_text = ""
@@ -377,6 +437,7 @@ class RealtimeAgentSession:
         if self._suppressing:                          # the cut-off response has stopped
             self._suppressing = False
             self._tool_results_pending = False
+            self._tool_lines, self._revoice = [], None
             self._reply_parts = []                     # nothing from a blocked response reaches the patient
             intervention, self._queued_intervention = self._queued_intervention, None
             await self._resolve(intervention)
@@ -386,7 +447,12 @@ class RealtimeAgentSession:
         if forced:
             # A tool decided the exact words (the nurse line, the emergency line): the model's own text from
             # this response is dropped, so the patient hears the approved wording only.
+            self._tool_lines, self._revoice = [], None
             await self._say_forced_line(*forced)
+            return
+
+        if self._tool_lines and not self._delivering:  # a voice call: the tools' lines, said by the code
+            await self._say_tool_lines()
             return
 
         await self._send_reply(ending=self._toolkit.pending_control is not None,
@@ -402,9 +468,15 @@ class RealtimeAgentSession:
             await self._close(self._toolkit.pending_control)
         elif self._tool_results_pending:               # let the model react to the tool results
             self._tool_results_pending = False
+            self._revoice = None
             await self._start_response()
+        elif self._revoice:                            # a voice reply with narration in it: said again, cleaned
+            line, self._revoice = self._revoice, None
+            await self._deliver(Intervention(InterventionKind.TOOL_LINE, line, end_call=bool(_FAREWELL.search(line))))
         elif self._channel.modality == Modality.TEXT and not self._spoke_since_patient:
             await self._nudge()                        # never hand the turn back in silence
+        elif self._speaks_lines and self._gate == "dropped" and not self._heard:
+            await self._nudge()                        # a voice reply that was only filler: the patient heard nothing
         else:
             await self._channel.agent_turn_finished()
 
@@ -432,6 +504,9 @@ class RealtimeAgentSession:
             await self._start_response()
             return
         message = self._messages.nudge_failed()
+        if self._speaks_lines:
+            await self._deliver(Intervention(InterventionKind.TOOL_LINE, message, end_call=False))
+            return
         await self._log_line(Speaker.AGENT, message)
         await self._channel.send_agent_text(message)
         await self._channel.agent_turn_finished()
@@ -446,6 +521,9 @@ class RealtimeAgentSession:
                 f"Safety system: your last reply was blocked because {intervention.reason}. The patient did not "
                 f"hear it. Say what you need to say again WITHOUT that, then continue the call. Never give "
                 f"medical advice."))
+        elif intervention.kind == InterventionKind.FLOW:
+            await self._model.send(protocol.system_note(
+                f"Call system: the patient was told \"{intervention.message}\". Do not repeat it. {intervention.reason}"))
         elif intervention.kind in _CALL_SYSTEM_KINDS:
             await self._model.send(protocol.system_note(
                 f"Call system: the caller was told \"{intervention.message}\". Do not repeat it. If the call goes "
@@ -455,6 +533,7 @@ class RealtimeAgentSession:
             await self._model.send(protocol.system_note(
                 f"Safety system: the patient was told \"{intervention.message}\". "
                 f"Do not repeat or contradict this, and never give medical advice."))
+        self._held_audio = []                     # a voice reply being checked is never played now
         if self._response_active:
             self._suppressing = True
             self._queued_intervention = intervention
@@ -500,6 +579,84 @@ class RealtimeAgentSession:
         if intervention.end_call:
             default = CallControl.TRANSFER_TO_HUMAN if intervention.transfer else CallControl.HANG_UP
             await self._finish(self._closing_control or default)
+        else:
+            await self._channel.agent_turn_finished()
+
+    # ------------------------------------------------------------------ voice calls: checking each reply
+    async def _judge_reply(self, *, final: bool, text: str | None = None) -> None:
+        """Voice call: what this response says, sentence by sentence, before the patient hears any of it.
+        Acknowledgements and narration ("Sure, thanks for that. Let me check what happens next.") are held: on their
+        own or before a tool call they are never played. The first real sentence opens the line (the held audio
+        plays and the rest streams), unless it asks again what the patient already answered (the agent is asked
+        to rephrase) or narration came before it (the reply is said again at the end, without the narration)."""
+        said = self._agent_text if text is None else text
+        sentences = _sentences(said)
+        if not final and sentences and not re.search(r"[.!?][\"')]*\s*$", said):
+            sentences = sentences[:-1]                      # the last sentence is still being spoken
+        narrated = False
+        for index, sentence in enumerate(sentences):
+            if _ACK_ONLY.search(sentence):
+                continue
+            if _is_filler(sentence):
+                narrated = True
+                continue
+            repeat = self._toolkit.repeated_question(" ".join(sentences[:index + 1])) if sentence.endswith("?") else None
+            if repeat and self._rephrases < _MAX_REPHRASES:
+                question, answer = repeat
+                self._record.safety_interventions.append(InterventionKind.REPEATED_QUESTION.value)
+                self._drop_held(filler=False)
+                await self._intervene(Intervention(
+                    InterventionKind.REPEATED_QUESTION, sentence, end_call=False, rephrase=True,
+                    reason=f"it asked \"{question}\" again, but the patient already answered: \"{answer}\". Don't ask "
+                           f"it again: take their answer and go on to the next question of the call"), blocked_text=said)
+                return
+            if narrated:
+                if final:                                   # said again, cleaned, once the response is done
+                    self._revoice = without_narration(without_repeats(said))
+                    self._drop_held(filler=True)
+                return
+            self._gate = "open"
+            held, self._held_audio = self._held_audio, []
+            self._record_latency()
+            for payload in held:
+                await self._channel.send_agent_audio(payload)
+            return
+        if final:
+            self._drop_held(filler=bool(sentences))
+
+    def _drop_held(self, *, filler: bool) -> None:
+        self._gate, self._held_audio = "dropped", []
+        if filler and InterventionKind.FILLER_DROPPED.value not in self._record.safety_interventions:
+            self._record.safety_interventions.append(InterventionKind.FILLER_DROPPED.value)
+
+    async def _on_agent_speech_done(self, text: str) -> None:
+        """Audio mode: the transcript of what this response said is complete. Only what was played is logged."""
+        text = (text or self._agent_text).strip()
+        if self._gate == "held":
+            await self._judge_reply(final=True, text=text)
+        if self._gate in ("dropped", "interrupted") or self._suppressing:
+            return
+        if self._delivering:
+            return                                          # the code's own line: logged when it was sent
+        await self._log_line(Speaker.AGENT, text)
+        self._heard = f"{self._heard} {text}".strip()
+
+    async def _say_tool_lines(self) -> None:
+        """Voice call: the lines the tools returned in this response, said by the code (minus anything the
+        patient already heard in it), then the call waits for the patient or ends where the tool said."""
+        lines, self._tool_lines = self._tool_lines, []
+        self._tool_results_pending, self._revoice = False, None
+        line = unsaid(" ".join(lines), self._heard)
+        control = self._toolkit.pending_control
+        if control:
+            self._closing_control = control
+        if line and control == CallControl.HANG_UP and not _FAREWELL.search(line):
+            line = f"{line} {self._messages.thanks_goodbye()}"     # the model hung up mid-flow: never without a goodbye
+        if line:
+            await self._deliver(Intervention(InterventionKind.TOOL_LINE, line, end_call=control is not None,
+                                             transfer=control == CallControl.TRANSFER_TO_HUMAN))
+        elif control:
+            await self._close(control)
         else:
             await self._channel.agent_turn_finished()
 
@@ -562,12 +719,16 @@ class RealtimeAgentSession:
 # straight away. The prompt forbids it; the code removes what still slips through. ("I'll connect you with
 # someone from our care team" is the real transfer line, so "connect" is not a narration verb.)
 _NARRATION = re.compile(
-    r"^(?:(?:sure|nice|okay|ok|alright|all right|right|great|so|now|thanks|thank you|got it)[,!.]?\s+)?"
+    r"^(?:(?:sure|nice|okay|ok|alright|all right|right|great|so|now|thanks|thank you|got it|i see|no problem|"
+    r"perfect|i understand)[,!.]?\s+)?"
     r"(?:i'?m (?:just )?going to|i'?ll (?:just |now |quickly )?(?:try|retry|verify|check|confirm|look|get|pull|note|"
     r"record|save|follow|bring|grab|find|walk you|run|process|continue|proceed|move|go ahead|take care|see|"
+    r"pass|make a note|jot|write|document|think|put|"
     r"(?:take|use) (?:that|the|this|your|those) (?:date|details|information|answer|answers))|"
     r"let me (?:just |now |quickly )?(?:check|verify|confirm|look|see|note|record|pull|take care|get|try|retry|find|"
-    r"bring|grab|run|quickly)|one moment|bear with me|give me (?:a|one) (?:moment|second|sec))\b",
+    r"bring|grab|run|quickly|think|pass|make a note|make sure|jot|write|document|put|double[- ]check|go ahead)|"
+    r"one moment|bear with me|give me (?:a|one) (?:moment|second|sec)|just a (?:moment|second|sec)|one sec(?:ond)?|"
+    r"hang on|hold on)\b",
     re.IGNORECASE,
 )
 # Talk about the agent's own process or instructions ("I'll follow our flow", "this is a privacy step",
@@ -580,8 +741,11 @@ _META = re.compile(
 )
 # A sentence that is only an acknowledgement ("Okay.", "Okay, thanks for that.", "Got it!").
 _ACK_ONLY = re.compile(
-    r"^(?:okay|ok|alright|all right|sure|got it|thanks|thank you|no problem|i see|right)"
-    r"(?:[, ]+(?:thanks|thank you)(?: (?:for that|so much))?)?[.!]?$",
+    r"^(?:okay|ok|alright|all right|sure|got it|no problem|i see|right|perfect|great|understood|"
+    r"(?:thanks|thank you)(?: for (?:that|telling me(?: that)?|letting me know|sharing(?: that)?))?|"
+    r"i understand|i hear you|of course|fair enough|no worries|that makes sense)"
+    r"(?:[, ]+(?:thanks|thank you)(?: (?:for that|so much|for telling me(?: that)?|for letting me know|"
+    r"for sharing(?: that)?))?)?[.!]?$",
     re.IGNORECASE,
 )
 _ACK_START = re.compile(r"^(?:thanks|thank you|okay|ok|got it|sure|no problem|i see)\b", re.IGNORECASE)
@@ -635,3 +799,22 @@ def _same_point(first: set[str], second: set[str], both_questions: bool = True) 
     if not both_questions or shorter < _MIN_WORDS_FOR_REPEAT:
         return False
     return len(first & second) / shorter >= _REPEAT_OVERLAP
+
+
+def unsaid(line: str, heard: str) -> str:
+    """The sentences of `line` the patient has not just heard (in `heard`, or earlier in `line` itself)."""
+    said = [meaningful_words(sentence) for sentence in _sentences(heard)]
+    kept: list[str] = []
+    for sentence in _sentences(line):
+        words = meaningful_words(sentence)
+        if words and any(_repeats(words, earlier) for earlier in said):
+            continue
+        said.append(words)
+        kept.append(sentence)
+    return " ".join(kept)
+
+
+def _repeats(first: set[str], second: set[str]) -> bool:
+    """Two sentences making the same point ("Would you like me to book it?" / "...book it for you now?")."""
+    shorter = min(len(first), len(second))
+    return first == second or (shorter >= 2 and len(first & second) / shorter >= _REPEAT_OVERLAP)

@@ -13,6 +13,26 @@ code, and the model only reads a fixed line.** There are four places that decide
 Both agents share the classifier (`SafetyGuard`) and the greeting gate. The approved-script agent
 (`app/conversation`) uses the same words, from `scripts/approved_text.py`.
 
+**On a voice call (Browser call)** the realtime model talks over audio, where the Chat's text filters can't
+reach, so the code takes more of the call (`CallToolkit(exact_lines=True)`, `realtime/session.py`):
+
+- **Every tool's line is spoken by the code**, word for word: the purpose line, "Has anything made it hard…",
+  "Would you like me to book it…", the barrier question, the open days and times, "You're all set…", and every
+  closing line. Where the flow ends (navigator, refusal, opt-out, already done, callback booked, no slots,
+  failed identity…) the code ends the call after it. The model only chooses the tool.
+- **The code answers yes / no at its own questions** (`flow_gate`): "book it?" yes → the open days, "busy / not
+  now" → when to call back; "would you be able to make it?" yes → the open days, no → a care navigator
+  (Worklist item) and goodbye; after booking, "help with that too?" yes → navigator, no → goodbye.
+- **Each reply is checked before it is played**: its audio is held until the transcript shows a real
+  sentence. Acknowledgements and narration ("Sure, thanks for that. Let me think for a moment.", "Let me pass
+  this along…") are never played alone or before a tool call (`filler_dropped`), a question already answered
+  is re-asked (`repeated_question_blocked`), and a reply with narration in the middle is said again without it.
+
+Tests: `test_browser_call.py::test_the_agent_books_a_real_slot_and_the_call_is_saved_like_a_chat`,
+`::test_a_barrier_a_booking_cannot_solve_goes_to_a_care_navigator_on_the_worklist`,
+`::test_busy_at_the_booking_question_gets_a_callback_at_the_time_they_name`,
+`::test_a_question_the_patient_already_answered_is_never_asked_again_out_loud`.
+
 | # | Scenario | What happens (fixed line → outcome) | Decided by | Test |
 |---|---|---|---|---|
 | 1 | Appointment needed (happy path) | Identity → purpose → aware → reason → offer → days → times → "Just to confirm…" → booked → reminder → close | Prompt + tools | `test_chat.py::test_realtime_agent_books_through_the_apps_slots`, `test_call_flows.py::test_scenario_1_happy_path_books_only_after_explicit_yes` |
@@ -26,7 +46,7 @@ Both agents share the classifier (`SafetyGuard`) and the greeting gate. The appr
 | 9 | Language / interpreter | English only: hand-off line + `language` barrier → care navigator | Prompt | `test_call_flows.py::test_a_patient_on_file_as_spanish_still_hears_english` |
 | 10 | Already completed | "Thanks for letting me know…" → `SELF_REPORT_PENDING_VERIFICATION` and a records follow-up | Tool (checks the patient's words) | `test_call_flows.py::test_scenario_10_already_done_never_closes_on_self_report` |
 | 11 | Callback requested | At the greeting: the time they name is booked; later: "No problem, we can call back…" → `CALLBACK_SCHEDULED` in the agent's calendar | Gate / tool | `test_core_scenarios.py::test_11_busy_with_a_time_books_the_callback`, `test_call_flows.py::test_scenario_11_callback_requested` |
-| 12 | Polite refusal | "That's completely fine…" → `DECLINED` | Tool | `test_agent_outcomes.py::test_refusal_closes_the_outreach_but_keeps_consent` |
+| 12 | Polite refusal | "That's completely fine…" → `DECLINED` | Tool | `test_agent_outcomes.py::test_refusal_closes_the_outreach` |
 | 13 | Access barriers | Barrier recorded in the patient's words → booking offered first → navigator only if a booking won't help | Prompt + tool + monitor (barriers it missed) | `test_agent_outcomes.py::test_a_barrier_they_cannot_solve_is_kept_in_their_words_and_handed_to_a_navigator` |
 | 14 | Cost barriers | As 13 | As 13 | As 13 |
 | 15 | Clinical question | The fixed nurse line **plus the question the call was on**, and the call goes on → `CLINICAL_ESCALATED` | Monitor (patterns); a forced line when only the model spots it | `test_core_scenarios.py::test_15_then_16_knee_pain_gets_the_nurse_line_then_an_emergency_ends_the_call`, `test_core_scenarios.py::test_15_a_medical_question_only_the_model_spots_gets_the_same_fixed_nurse_line` |

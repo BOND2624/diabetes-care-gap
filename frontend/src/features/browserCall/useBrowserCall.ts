@@ -66,6 +66,8 @@ interface Line {
 
 const MIC_DENIED =
   "The microphone could not be opened. Allow microphone access for this page in the browser, then try again.";
+const AUDIO_FAILED =
+  "The browser could not start call audio. Use a current Chrome, Edge or Firefox, on https or localhost.";
 
 function apiBase(): string {
   return (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "/api/v1";
@@ -150,21 +152,24 @@ export function useBrowserCall() {
 
   const sendAudio = useCallback((frames: Float32Array) => {
     const current = line.current;
-    if (!current.live || !current.context) return;
-    const samples = resample(frames, current.context.sampleRate);
-    setMicLevel(current.muted ? 0 : level(samples));
-    if (current.muted) return;
-    current.pending.push(samples);
-    current.pendingSamples += samples.length;
-    if (current.pendingSamples < CHUNK_SAMPLES) return;
-    const chunk = new Float32Array(current.pendingSamples);
+    if (!current.live || !current.context || current.muted) return;
+    // Gather about 100 ms at the microphone's own rate, then resample it in one go. Resampling each
+    // 128-sample worklet frame on its own drops part of a sample per frame (audible drift at 44.1 kHz),
+    // and updating the meter per frame would re-render the page hundreds of times a second.
+    current.pending.push(frames);
+    current.pendingSamples += frames.length;
+    const rate = current.context.sampleRate;
+    if (current.pendingSamples < (CHUNK_SAMPLES * rate) / CALL_SAMPLE_RATE) return;
+    const raw = new Float32Array(current.pendingSamples);
     let offset = 0;
     for (const part of current.pending) {
-      chunk.set(part, offset);
+      raw.set(part, offset);
       offset += part.length;
     }
     current.pending = [];
     current.pendingSamples = 0;
+    const chunk = resample(raw, rate);
+    setMicLevel(level(chunk));
     if (current.socket?.readyState === WebSocket.OPEN) {
       current.socket.send(JSON.stringify({ type: "audio", audio: floatToPcm16Base64(chunk) }));
     }
@@ -173,11 +178,13 @@ export function useBrowserCall() {
   const finish = useCallback(() => {
     stopMicrophone();
     const context = line.current.context;
-    // Let the agent's last words finish playing before the audio is closed.
-    const remaining = context ? Math.max(0, line.current.playhead - context.currentTime) : 0;
+    if (!context) return;
+    // Let the agent's last words finish playing before the audio is closed. Close this call's own
+    // audio: by then "Call again" may already have opened a new one.
+    const remaining = Math.max(0, line.current.playhead - context.currentTime);
     window.setTimeout(() => {
-      void line.current.context?.close();
-      line.current.context = null;
+      void context.close().catch(() => undefined);
+      if (line.current.context === context) line.current.context = null;
     }, remaining * 1000 + 300);
   }, [stopMicrophone]);
 
@@ -243,19 +250,32 @@ export function useBrowserCall() {
         setPhase("error");
         return;
       }
-      const context = new AudioContext();
-      const workletUrl = URL.createObjectURL(new Blob([CAPTURE_WORKLET], { type: "application/javascript" }));
+      let context: AudioContext;
+      let capture: AudioWorkletNode;
+      let opened: AudioContext | undefined; // to close it if setting up the audio fails
       try {
-        await context.audioWorklet.addModule(workletUrl);
-      } finally {
-        URL.revokeObjectURL(workletUrl);
+        context = opened = new AudioContext();
+        const workletUrl = URL.createObjectURL(new Blob([CAPTURE_WORKLET], { type: "application/javascript" }));
+        try {
+          await context.audioWorklet.addModule(workletUrl);
+        } finally {
+          URL.revokeObjectURL(workletUrl);
+        }
+        capture = new AudioWorkletNode(context, "call-capture");
+        context.createMediaStreamSource(stream).connect(capture);
+        // A silent connection keeps the capture running in every browser, without hearing yourself.
+        const silent = context.createGain();
+        silent.gain.value = 0;
+        capture.connect(silent).connect(context.destination);
+      } catch {
+        // Audio could not start (an old browser, or no AudioWorklet outside https/localhost): don't
+        // leave the microphone on or the page stuck on "connecting".
+        stream.getTracks().forEach((track) => track.stop());
+        void opened?.close().catch(() => undefined);
+        setError(AUDIO_FAILED);
+        setPhase("error");
+        return;
       }
-      const capture = new AudioWorkletNode(context, "call-capture");
-      context.createMediaStreamSource(stream).connect(capture);
-      // A silent connection keeps the capture running in every browser, without hearing yourself.
-      const silent = context.createGain();
-      silent.gain.value = 0;
-      capture.connect(silent).connect(context.destination);
       capture.port.onmessage = (event: MessageEvent<Float32Array>) => sendAudio(event.data);
 
       const socket = new WebSocket(callSocketUrl(apiBase(), window.location));
@@ -297,8 +317,15 @@ export function useBrowserCall() {
   }, [stopMicrophone]);
 
   const toggleMute = useCallback(() => {
-    line.current.muted = !line.current.muted;
-    setMuted(line.current.muted);
+    const current = line.current;
+    current.muted = !current.muted;
+    if (current.muted) {
+      // Audio gathered before muting is never sent.
+      current.pending = [];
+      current.pendingSamples = 0;
+      setMicLevel(0);
+    }
+    setMuted(current.muted);
   }, []);
 
   useEffect(

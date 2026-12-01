@@ -36,12 +36,21 @@ from app.voice_agent.config import agent_settings
 from app.voice_agent.greeting_gate import IDENTITY_QUESTION
 from app.voice_agent.realtime import session as realtime_session
 from app.voice_agent.safety_messages import SafetyMessages
+from app.voice_agent.tools import (
+    BARRIER_QUESTION,
+    BOOK_QUESTION,
+    CALLBACK_QUESTION,
+    REASON_QUESTION,
+)
 from tests.conftest import API, add_user
 from tests.scenarios.test_agent_outcomes import eye_slot
 from tests.voice_agent.fakes import FakeRealtimeModel, Say, Tool
 
 SOCKET = "/api/v1/browser-call/ws"
 VOICE = base64.b64encode(b"\x00\x01" * 8).decode()  # a little agent audio
+# In a script: the code answers this turn itself (a yes/no at one of its questions), so the model's
+# own reply never comes.
+SILENT = None
 Headers = dict[str, str]
 
 
@@ -66,7 +75,10 @@ class ListeningModel(FakeRealtimeModel):
                 }
             )
             if self._responses:  # server-side turn detection answers by itself
-                self._emit_next_response(scripted=True)
+                if self._responses[0] is SILENT:
+                    self._responses.pop(0)
+                else:
+                    self._emit_next_response(scripted=True)
             return
         await super().send(event)
 
@@ -155,6 +167,52 @@ def call(
                 return received
 
 
+def converse(
+    client: TestClient, start: dict, lines: list[str], *, hang_up: bool = False
+) -> list[dict]:
+    """Like `call`, but the way a person talks: each line is said once the agent has answered the
+    last one. Returns every message the page received, up to "ended"."""
+    received: list[dict] = []
+    with client.websocket_connect(SOCKET) as socket:
+        socket.send_json({"type": "start", **start})
+        received.append(socket.receive_json())
+        if received[0]["type"] == "error":
+            return received
+
+        def agent_spoke() -> bool:
+            while True:
+                message = socket.receive_json()
+                received.append(message)
+                if message["type"] == "ended":
+                    return False
+                if message["type"] == "transcript" and message["speaker"] == "agent":
+                    return True
+
+        if not agent_spoke():  # the greeting
+            return received
+        time.sleep(0.2)  # it finishes playing
+        for line in lines:
+            socket.send_json(spoken(line))
+            if not agent_spoke():
+                return received
+        if hang_up:
+            socket.send_json({"type": "hang_up"})
+        while received[-1]["type"] != "ended":
+            received.append(socket.receive_json())
+    return received
+
+
+def agent_lines(messages: list[dict]) -> list[str]:
+    return [text for speaker, text in transcript(messages) if speaker == "agent"]
+
+
+VERIFIED = [
+    [Say(IDENTITY_QUESTION)],
+    [Tool("verify_identity", {"date_of_birth": "May 17th 1960"})],
+]
+VERIFIED_LINES = ["yes this is Alex", "May 17th 1960"]
+
+
 def transcript(messages: list[dict]) -> list[tuple[str, str]]:
     return [(m["speaker"], m["text"]) for m in messages if m["type"] == "transcript"]
 
@@ -226,26 +284,32 @@ def test_the_patient_must_be_chosen_and_callable(
 def test_the_agent_books_a_real_slot_and_the_call_is_saved_like_a_chat(
     client: TestClient, db: Session, model: list, running: dict[str, object]
 ) -> None:
+    """The whole call out loud: the model only chooses the tools; the code says every step's line
+    word for word, offers the days when the patient says yes, and ends the call with a goodbye."""
     slot = eye_slot(db)
     fake = use_model(
         model,
         [
             [Say(IDENTITY_QUESTION)],
-            [Tool("verify_identity", {"date_of_birth": "May 17th 1960"})],
-            [Say("Thanks, Alex. You may be due for an eye exam. Would you like me to book it?")],
+            # Filler before a tool call is never played ("let me think for a moment").
+            [Say("Sure, thanks for that. Let me think for a moment."),
+             Tool("verify_identity", {"date_of_birth": "May 17th 1960"})],
+            [Tool("save_answer", {"question_key": "aware_care_due",
+                                  "patient_words": "no I didn't know"})],
+            [Tool("save_answer", {"question_key": "reason_not_done",
+                                  "patient_words": "not really I just forgot"})],
+            SILENT,  # "yes please": the code offers the open days
             [Tool("find_appointment_slots", {"date": "2030-01-10"})],
-            [Say("I have 10 in the morning on Thursday the 10th. Shall I book it?")],
+            [Say("Just to confirm: Thursday the 10th at 10 in the morning. Shall I book it?")],
             [Tool("book_appointment", {"slot_id": slot.slot_id})],
-            [Say("You're all set for Thursday the 10th at 10 in the morning. Goodbye!"),
-             Tool("end_call")],
+            [Tool("save_answer", {"question_key": "needs_reminder", "patient_words": "no thanks"})],
         ],
     )
-    messages = call(
+    messages = converse(
         client,
         patient(db, running),
-        ["yes this is Alex", "May 17th 1960", "yes please book it", "the 10th at 10 is good",
-         "yes"],
-        hang_up=False,
+        ["yes this is Alex", "May 17th 1960", "no I didn't know", "not really I just forgot",
+         "yes please", "Thursday the 10th", "10 in the morning", "yes", "no thanks"],
     )
 
     started = messages[0]
@@ -256,6 +320,19 @@ def test_the_agent_books_a_real_slot_and_the_call_is_saved_like_a_chat(
     assert any(m["type"] == "clear" for m in messages)  # the patient talking stops its voice
     config = fake.sent[0]["session"]["audio"]  # set up for browser audio, with speech recognition
     assert config["input"]["format"] == {"type": "audio/pcm", "rate": 24000}
+
+    agent = agent_lines(messages)
+    assert not any("think for a moment" in text for text in agent)
+    assert any(text.startswith("Thanks, Alex. I'm calling from the") and
+               "you may be due for a diabetic eye exam" in text and
+               text.endswith("Did you know it was due?") for text in agent)
+    assert f"Okay. {REASON_QUESTION}" in agent
+    assert f"Got it. {BOOK_QUESTION}" in agent
+    assert any(text.startswith("The next open day is Thursday") for text in agent)  # code's offer
+    assert any(text.startswith("You're all set for Thursday, January 10th at 10 in the morning")
+               for text in agent)
+    assert agent[-1] == "Thanks so much, Alex. Take care, goodbye."
+    assert any(m["type"] == "hang_up" for m in messages)  # the code ended the call
 
     conversation = saved(db, messages)
     assert conversation.channel == "browser_call"
@@ -273,6 +350,91 @@ def test_the_agent_books_a_real_slot_and_the_call_is_saved_like_a_chat(
     assert ended["type"] == "ended"
     assert ended["summary"]["outcome_status"] == "appointment_scheduled"
     assert ended["summary"]["appointment"]
+    assert "filler_dropped" in ended["summary"]["safety_interventions"]
+
+
+def test_a_barrier_a_booking_cannot_solve_goes_to_a_care_navigator_on_the_worklist(
+    client: TestClient, db: Session, model: list, running: dict[str, object]
+) -> None:
+    """No ride to the clinic, and a booking wouldn't help: the code hands it to a care navigator
+    (a Worklist item), says so, and ends the call. It never drifts into offering a callback."""
+    use_model(
+        model,
+        [
+            *VERIFIED,
+            [Tool("save_answer", {"question_key": "aware_care_due",
+                                  "patient_words": "yes I knew"})],
+            [Tool("save_answer", {"question_key": "reason_not_done",
+                                  "patient_words": "I have no ride to the clinic"})],
+            SILENT,  # "no": the code hands it over
+        ],
+    )
+    messages = converse(
+        client,
+        patient(db, running),
+        [*VERIFIED_LINES, "yes I knew", "I have no ride to the clinic",
+         "no I really can't get there"],
+    )
+    agent = agent_lines(messages)
+    assert BARRIER_QUESTION in agent
+    assert agent[-1] == (
+        "I understand. A care navigator from our team will call you to help with that. "
+        "Thanks so much, Alex. Take care, goodbye."
+    )
+    assert not any("call back" in text or "call you back" in text for text in agent[:-1])
+    assert any(m["type"] == "hang_up" for m in messages)
+    assert messages[-1]["summary"]["outcome"] == "escalated"
+    assert messages[-1]["summary"]["barriers"] == ["transportation"]
+    codes = set(db.scalars(select(CallOutcome.outcome_code)))
+    assert {"BARRIER_TRANSPORTATION", "ESCALATE_CARE_COORDINATOR"} <= codes
+    assert db.scalars(select(WorklistItem)).all()  # a person picks it up
+
+
+def test_busy_at_the_booking_question_gets_a_callback_at_the_time_they_name(
+    client: TestClient, db: Session, model: list, running: dict[str, object]
+) -> None:
+    use_model(
+        model,
+        [
+            *VERIFIED,
+            [Tool("save_answer", {"question_key": "aware_care_due", "patient_words": "yes I did"})],
+            [Tool("save_answer", {"question_key": "reason_not_done",
+                                  "patient_words": "nothing really"})],
+            SILENT,  # "not right now, I'm busy": the code asks when to call back
+            [Tool("request_callback", {"preferred_time": "Monday at 2 pm"})],
+        ],
+    )
+    messages = converse(
+        client,
+        patient(db, running),
+        [*VERIFIED_LINES, "yes I did", "nothing really", "not right now, I'm busy",
+         "Monday at 2 pm"],
+    )
+    agent = agent_lines(messages)
+    assert CALLBACK_QUESTION in agent
+    assert agent[-1].startswith("We'll call you back on Monday") and agent[-1].endswith("goodbye.")
+    assert any(m["type"] == "hang_up" for m in messages)
+    assert messages[-1]["summary"]["callback"]
+
+
+def test_a_question_the_patient_already_answered_is_never_asked_again_out_loud(
+    client: TestClient, db: Session, model: list, running: dict[str, object]
+) -> None:
+    use_model(
+        model,
+        [
+            *VERIFIED,
+            [Say("Sure. Did you know it was due?")],  # asked again: blocked before it is played
+            [Tool("save_answer", {"question_key": "aware_care_due",
+                                  "patient_words": "no I didn't know"})],
+        ],
+    )
+    messages = converse(client, patient(db, running), [*VERIFIED_LINES, "no I didn't know"],
+                        hang_up=True)
+    agent = agent_lines(messages)
+    assert "Sure. Did you know it was due?" not in agent
+    assert agent[-1] == f"Okay. {REASON_QUESTION}"
+    assert "repeated_question_blocked" in messages[-1]["summary"]["safety_interventions"]
 
 
 def test_the_code_answers_a_busy_patient_and_saves_the_outcome(

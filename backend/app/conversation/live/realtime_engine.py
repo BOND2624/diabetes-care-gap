@@ -298,12 +298,14 @@ class RealtimeEngine:
             care_team_phone=settings.care_team_phone, emergency_number=settings.emergency_number,
             patient_first_name=context.first_name,
             now=self._clock().astimezone(as_zone(hours.timezone)),
+            voice=self.line.modality == Modality.AUDIO,
         )
         self.toolkit = CallToolkit(
             patient, self._care_gap, self.record, self.book, settings.care_team_phone,
             call_id=context.conversation_id, clock=self._clock, callback_hours=hours,
             clinic=settings.clinic, messages=messages, organization_name=settings.organization_name,
             shows_buttons=self.line.modality == Modality.TEXT,  # a voice call says the days instead
+            exact_lines=self.line.modality == Modality.AUDIO,  # a voice call: code says the lines
         )
         self.session = RealtimeAgentSession(
             channel=self.line,

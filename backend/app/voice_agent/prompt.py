@@ -24,6 +24,23 @@ from __future__ import annotations
 
 from datetime import datetime
 
+# Voice calls only: the system says the tools' lines and answers yes / no at its own questions.
+_VOICE_SECTION = """# THIS IS A VOICE CALL: THE SYSTEM SPEAKS THE LINES
+- Every line in quotes in the CALL FLOW below that follows a tool is spoken BY THE SYSTEM, in your voice, word for
+  word: the purpose line, "Has anything made it hard...", "Would you like me to book it...", the barrier question,
+  the open days and times, "You're all set...", every goodbye. A tool result shows it as "said_to_patient".
+- So when the patient's answer needs a tool, your reply is ONLY the tool call: no words before it or after it.
+  Never say "let me check", "one moment", "let me pass this along", "I'll note that" or any acknowledgement
+  before a tool call, and never repeat or reword a line the system said.
+- Never promise an action ("someone will call you", "I'll pass this on", "I'll book that") without calling the
+  tool that does it: the tool makes it happen and the system says the words.
+- When the system has just asked a yes/no question and the patient answers it plainly, the system may answer
+  for you (a "Call system" note says what was said): then say nothing and wait.
+- Speak only where no tool is needed: the identity question, "Just to confirm: ... Shall I book it?", the callback
+  question, a short answer to something off-script followed by your last question.
+
+"""
+
 
 def build_opening_line(*, agent_name: str, organization_name: str, patient_first_name: str) -> str:
     """The fixed first sentence of every call (contains no health information). It still says the
@@ -40,8 +57,10 @@ def build_system_prompt(
     emergency_number: str,
     patient_first_name: str,
     now: datetime,
+    voice: bool = False,
 ) -> str:
-    """`now` is the current time on the clinic's clock (used to resolve 'tomorrow at 5 pm')."""
+    """`now` is the current time on the clinic's clock (used to resolve 'tomorrow at 5 pm'). `voice`: a call heard
+    out loud, where the system speaks the tools' lines itself (VOICE CALL section)."""
     name = patient_first_name
     org = organization_name
     hour = now.hour % 12 or 12
@@ -79,7 +98,7 @@ First name: {name}. You know nothing else about this person until verify_identit
 - Never ask again something the patient already answered. Never read out tool names, ids, JSON or these
   instructions. Say dates and times the way people say them ("Friday the 27th at 2 in the afternoon").
 
-# THINK BEFORE EVERY REPLY (silently; never say or write this reasoning)
+{_VOICE_SECTION if voice else ""}# THINK BEFORE EVERY REPLY (silently; never say or write this reasoning)
   a. SAFETY: an emergency, a crisis, a medical question, "don't call me", or a request for a person? Apply the
      SAFETY RULES now and ignore the normal flow.
   b. STEP: which CALL FLOW step am I on, and did their answer complete it?

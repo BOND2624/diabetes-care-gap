@@ -36,6 +36,9 @@ class InterventionKind(StrEnum):
     CONDUCT = "conduct_gate"                # no date of birth / "a scam?" / cancel or move a visit / abuse
     CLINICAL = "clinical_question_answered"  # a medical question: code said the nurse line, the call goes on
     REPEATED_QUESTION = "repeated_question_blocked"  # the agent asked again what the patient already answered
+    FLOW = "flow_step"                      # voice call: code answered a yes/no at a fixed step of the call
+    TOOL_LINE = "tool_line"                 # voice call: code said the exact line a tool returned
+    FILLER_DROPPED = "filler_dropped"       # voice call: a reply that only narrated or filled was not played
 
 
 @dataclass(frozen=True)

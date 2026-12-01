@@ -9,6 +9,11 @@ The model ASKS, the code DECIDES:
 Each tool returns a small JSON result. Two fields guide the model:
   "say"  - exact words to speak (used where wording matters, e.g. a failed verification)
   "next" - what to do next in the call flow
+
+On a voice call (`exact_lines=True`) the CODE says each step's approved line itself (the model only chooses the
+tool), ends the call where the flow ends, and answers a plain yes / no / "not now" at the fixed questions
+(`flow_gate`). The realtime voice model paraphrases, pads ("let me check...") and forgets to act; this way every
+call sounds the same and takes the same action, whatever the model does.
 """
 from __future__ import annotations
 
@@ -83,6 +88,30 @@ Clock = Callable[[], datetime]
 
 _DATES_OFFERED = 2      # the chat offers the next two dates that have free slots
 _ALL_SLOTS = 1000       # every free slot in the campaign's days (grouped by date in code)
+
+# Voice calls: the call's questions and closing lines, said by the code exactly as approved (see the prompt's
+# CALL FLOW; the wording is the same).
+REASON_QUESTION = "Has anything made it hard to get it done so far?"
+BOOK_QUESTION = "Would you like me to book it for you now?"
+BARRIER_QUESTION = ("I'm sorry, that's tough. If I booked a time that suits you, do you think you'd be able to "
+                    "make it?")
+CALLBACK_QUESTION = "No problem, we can call back at a better time. When would suit you?"
+ALREADY_DONE_GOODBYE = "Thanks for letting me know. Our care team will update your records. Take care, goodbye."
+OPT_OUT_GOODBYE = "Of course, I understand. We won't call you about this again. Goodbye."
+NOT_REACHED_GOODBYE = "Okay, no problem. We'll try again another time. Thanks, goodbye."
+STUCK_GOODBYE = ("I'm sorry, I'm having trouble understanding. Someone from our care team will call you back. "
+                 "Goodbye.")
+ENGLISH_ONLY_GOODBYE = ("I'm sorry, I can only speak English on this call. Someone from our care team will call you "
+                        "back to help. Goodbye.")
+_ACKS = ("Okay.", "Got it.", "I see.")    # one before a question, never the same one twice in a row
+_BARRIER_WORDS = {
+    Barrier.TRANSPORTATION: "getting there", Barrier.COST: "the cost", Barrier.SCHEDULING: "fitting it around work",
+    Barrier.MEDICATION_ACCESS: "getting your prescriptions", Barrier.HEALTH_LITERACY: "understanding the instructions",
+    Barrier.LANGUAGE: "the language",
+}
+# At "Would you like me to book it?": the patient can't do it now and wants another time (not a refusal).
+_NOT_NOW = re.compile(r"\b(busy|not (right )?now|later|another (time|day)|call (me )?back|bad time|at work|driving|"
+                      r"in a meeting|no time (right )?now)\b")
 
 
 _ORDINAL_WORDS = (
@@ -294,7 +323,13 @@ class CallToolkit:
         messages: SafetyMessages,             # fixed lines the code says (confirmations, goodbye)
         shows_buttons: bool = True,           # chat: dates and times are buttons; a voice call has none
         organization_name: str = "clinic",    # who is calling (the "is this a scam?" answer)
+        exact_lines: bool = False,            # voice call: the code says each step's line and ends the call itself
     ) -> None:
+        self._exact = exact_lines
+        self._steps_said: set[str] = set()                  # voice call: the fixed questions already asked
+        self._last_step: str | None = None                  # the fixed question the patient is answering now
+        self._last_step_line = ""
+        self._acks = 0
         self._messages = messages
         self._organization_name = organization_name
         self._abuse_warnings = 0
@@ -356,6 +391,8 @@ class CallToolkit:
                     "next": "Verify the caller's date of birth with verify_identity first."}
 
         self._record.tools_called.append(name)
+        if name != "end_call":
+            self._last_step = None        # the model acted on the patient's answer itself: flow_gate stays out
         try:
             result = handler(**arguments)
         except TypeError:
@@ -371,6 +408,7 @@ class CallToolkit:
                       "say": "I'm sorry, our booking system isn't responding right now. Someone from our care team "
                              "will call you to get it booked.",
                       "next": "Then thank them, say goodbye and call end_call. Do not offer times."}
+            self._ending(result)
         logger.debug("tool %s -> %s", name, result)   # arguments are not logged: they can contain a date of birth
         return result
 
@@ -403,6 +441,8 @@ class CallToolkit:
             self._unconfirmed_callback, self._callback_confirmed = None, True
         if self._transfer_line and "connect" in text.lower():
             self._transfer_line = None
+        if self._last_step and self._last_step_line not in text:
+            self._last_step = None             # something else was said since: the patient answers that now
 
     def needs_closing_line(self, last_agent_line: str) -> bool:
         """Ending now would leave the patient without the outcome or a goodbye."""
@@ -544,7 +584,7 @@ class CallToolkit:
         if self._record.identity_verified:
             return self._verified_result()
         if self._dob_attempts >= self._clinic.max_dob_attempts:
-            return self._verification_failed_result()
+            return self._ending(self._verification_failed_result())
 
         readings = possible_dates(date_of_birth)
         if not readings:   # no full date heard: doesn't count as a failed attempt
@@ -557,7 +597,7 @@ class CallToolkit:
         self._dob_attempts += 1
         if self._dob_attempts >= self._clinic.max_dob_attempts:
             self._record.disposition = Disposition.FAILED_VERIFICATION
-            return self._verification_failed_result()
+            return self._ending(self._verification_failed_result())
         return {"verified": False, "attempts_remaining": self._clinic.max_dob_attempts - self._dob_attempts,
                 "say": "Sorry, that doesn't match our records. Could you tell me your date of birth once more?"}
 
@@ -565,11 +605,16 @@ class CallToolkit:
         booked = self._already_booked()
         if booked:   # nothing to book: the visit already exists (scenario 23, duplicate prevention)
             return {"verified": True, "care_item": CARE_GAP_PLAIN_LANGUAGE[self._care_gap], **booked}
-        return {"verified": True, "care_item": CARE_GAP_PLAIN_LANGUAGE[self._care_gap],
-                "about_care_item": self._clinic.care_item_info.get(self._care_gap, ""),
-                "next": "If they already asked to be called back at another time, call request_callback now. "
-                        "Otherwise: thank them by first name, explain the purpose using care_item, say you can help "
-                        "arrange it but cannot give medical advice, and ask if they knew it was due."}
+        care_item = CARE_GAP_PLAIN_LANGUAGE[self._care_gap]
+        result = {"verified": True, "care_item": care_item,
+                  "about_care_item": self._clinic.care_item_info.get(self._care_gap, ""),
+                  "next": "If they already asked to be called back at another time, call request_callback now. "
+                          "Otherwise: thank them by first name, explain the purpose using care_item, say you can "
+                          "help arrange it but cannot give medical advice, and ask if they knew it was due."}
+        return self._speak(result, "purpose", (
+            f"Thanks, {self._patient.first_name}. I'm calling from the {self._organization_name} diabetes care "
+            f"program. Our records show you may be due for {care_item}. I can help you book it, though I can't give "
+            f"medical advice. Did you know it was due?"))
 
     def _verification_failed_result(self) -> dict:
         return {"verified": False, "attempts_remaining": 0,
@@ -586,7 +631,8 @@ class CallToolkit:
             self._record.disposition = Disposition.FAILED_VERIFICATION
         else:
             self._record.disposition = Disposition.UNREACHABLE
-        return {"recorded": True, "next": "Apologise briefly for the trouble, say goodbye, then call end_call."}
+        return self._speak({"recorded": True, "next": "Apologise briefly for the trouble, say goodbye, then call "
+                                                      "end_call."}, "not_reached", NOT_REACHED_GOODBYE, end=True)
 
     # ------------------------------------------------------------------ questionnaire
     def save_answer(self, question_key: str, patient_words: str = "", answer: str = "") -> dict:
@@ -621,9 +667,37 @@ class CallToolkit:
         result: dict = {"saved": True, "recorded_as": value}
         if (key == QuestionKey.AWARE_CARE_DUE and _GIVES_A_REASON.search(quote.lower())
                 and QuestionKey.REASON_NOT_DONE.value not in self._record.answers):
+            if self._exact:          # "yes, but I couldn't get time off": the reason is saved too, in code
+                return {**self.save_answer(QuestionKey.REASON_NOT_DONE.value, quote), "recorded_as": value}
             result["next"] = ("Their answer also says why it wasn't done: save the same words with "
                               "save_answer(question_key='reason_not_done') and do NOT ask what made it hard. Go on "
                               "from there.")
+            return result
+        if self._exact:
+            return self._after_answer(key, quote, result)
+        return result
+
+    def _after_answer(self, key: QuestionKey, quote: str, result: dict) -> dict:
+        """Voice call: the step after this answer, decided and said by the code."""
+        if key == QuestionKey.AWARE_CARE_DUE:
+            if QuestionKey.REASON_NOT_DONE.value in self._record.answers:
+                return self._speak(result, "book", f"{self._ack()} {BOOK_QUESTION}")
+            return self._speak(result, "reason", f"{self._ack()} {REASON_QUESTION}")
+        if key == QuestionKey.REASON_NOT_DONE:
+            if claims_done(quote):
+                done = self.record_care_already_completed(quote)
+                if done.get("recorded"):
+                    return {**result, **done}
+            barriers = stated_barriers(quote)
+            if barriers:
+                return {**result, **self.record_barriers(barriers, quote)}
+            return self._speak(result, "book", f"{self._ack()} {BOOK_QUESTION}")
+        if key == QuestionKey.NEEDS_REMINDER and self._record.appointment:
+            if self._record.barriers and not self._record.has_escalation(EscalationReason.BARRIER_SUPPORT):
+                about = " and ".join(_BARRIER_WORDS[barrier] for barrier in self._record.barriers)
+                return self._speak(result, "barrier_help", f"Got it. One more thing: you mentioned {about}. Would "
+                                                           f"you like someone from our team to help with that too?")
+            return self._speak(result, "close", self._thanks_goodbye(), end=True)
         return result
 
     def repeated_question(self, reply: str) -> tuple[str, str] | None:
@@ -678,8 +752,9 @@ class CallToolkit:
                             + (f" (they said: \"{said}\")" if said else "") + ". Do not record it. Continue the call: "
                             "ask if anything makes it hard to get done, then offer to book it."}
         self._record.disposition = Disposition.COMPLETED
-        return {"recorded": True, "next": "Thank them, say the care team will update their records, say goodbye, "
-                                          "then call end_call."}
+        return self._speak({"recorded": True, "next": "Thank them, say the care team will update their records, say "
+                                                      "goodbye, then call end_call."},
+                           "already_done", ALREADY_DONE_GOODBYE, end=True)
 
     def record_barriers(self, barriers: list[str], patient_words: str = "") -> dict:
         if not self._evidence.find(patient_words):
@@ -689,10 +764,20 @@ class CallToolkit:
         known = {barrier.value for barrier in Barrier}
         valid = [Barrier(b) for b in barriers if b in known]
         self._record.add_barriers(valid, patient_words)
-        return {"recorded": [b.value for b in valid],
-                "next": "Acknowledge it kindly, then ask whether booking a time that suits them would let them "
-                        "get it done. If yes, find slots and book. Only if a booking wouldn't help, note it and "
-                        "escalate_to_human(reason='barrier_support') so someone from the team contacts them."}
+        result = {"recorded": [b.value for b in valid],
+                  "next": "Acknowledge it kindly, then ask whether booking a time that suits them would let them "
+                          "get it done. If yes, find slots and book. Only if a booking wouldn't help, note it and "
+                          "escalate_to_human(reason='barrier_support') so someone from the team contacts them."}
+        if not self._exact:
+            return result
+        if Barrier.LANGUAGE in valid:          # English only: a care navigator calls back, the call ends
+            self._record.add_escalation(EscalationReason.BARRIER_SUPPORT, "needs another language",
+                                        patient_words=patient_words)
+            self._record.disposition = Disposition.ESCALATED
+            return self._speak(result, "language", ENGLISH_ONLY_GOODBYE, end=True)
+        if valid:
+            return self._speak(result, "barrier", BARRIER_QUESTION)
+        return self._speak(result, "book", f"{self._ack()} {BOOK_QUESTION}")   # "busy", "forgot": not a barrier
 
     # ------------------------------------------------------------------ scheduling
     def find_appointment_slots(self, date: str = "", time_of_day: str = "any", dates: list[str] | None = None) -> dict:
@@ -798,9 +883,11 @@ class CallToolkit:
         self._record.disposition = Disposition.APPOINTMENT_SCHEDULED
         self.choices = []
         when = existing.spoken(self._zone_name) if existing else "the time our team booked"
-        return {"error": "already_booked",
-                "say": f"Good news, it looks like you already have this booked for {when}, so you're all set.",
-                "next": "Then thank them, say goodbye and call end_call. Do not offer times or book again."}
+        return self._ending({"error": "already_booked",
+                             "say": f"Good news, it looks like you already have this booked for {when}, so you're "
+                                    f"all set.",
+                             "next": "Then thank them, say goodbye and call end_call. Do not offer times or book "
+                                     "again."})
 
     def picked_time(self, patient_text: str) -> bool:
         """The patient just chose one of the times offered (so the chat can show Confirm / Choose again)."""
@@ -822,10 +909,10 @@ class CallToolkit:
         """No free appointment at all (capacity used up): the scheduling team calls the patient back."""
         self._record.no_capacity = True
         self._record.disposition = Disposition.CALLBACK_REQUESTED
-        return {"available": False,
-                "say": "I'm sorry, there aren't any open appointments right now. Someone from our scheduling team "
-                       "will call you as soon as a time opens up.",
-                "next": "Then thank them, say goodbye and call end_call."}
+        return self._ending({"available": False,
+                             "say": "I'm sorry, there aren't any open appointments right now. Someone from our "
+                                    "scheduling team will call you as soon as a time opens up.",
+                             "next": "Then thank them, say goodbye and call end_call."})
 
     def _patients_choice(self) -> AppointmentSlot | None:
         """The time the PATIENT chose among the offered times, from their own words (or the button they
@@ -861,9 +948,13 @@ class CallToolkit:
         except AlreadyBookedError as error:
             return self._already_booked_result(error.existing)
         except SlotUnavailableError:
-            self._offered_slots.pop(slot_id, None)
-            return {"error": "slot_taken", "say": "Oh, I'm sorry, someone just took that time.",
-                    "next": "Then call find_appointment_slots again and offer the days it gives."}
+            taken = self._offered_slots.pop(slot_id, None)
+            result = {"error": "slot_taken", "say": "Oh, I'm sorry, someone just took that time.",
+                      "next": "Then call find_appointment_slots again and offer the days it gives."}
+            if self._exact and taken is not None:     # the code offers what's left that day straight away
+                offer = self.find_appointment_slots(date=taken.local_start(self._zone_name).date().isoformat())
+                return {**offer, "error": "slot_taken", "say": f"{result['say']} {offer.get('say', '')}".strip()}
+            return result
         changed_from = None
         if current:                                         # the patient changed their mind: one booking only
             self._scheduler.release(current.slot_id, self._patient.patient_token, self._call_id)
@@ -882,7 +973,10 @@ class CallToolkit:
         if changed_from:
             result["changed_from"] = changed_from
             result["next"] = f"Their booking was CHANGED from {changed_from}; that slot is released. " + result["next"]
-        return result
+        changed = "Okay, I've changed it. " if changed_from else ""
+        return self._speak(result, f"booked:{booked.slot_id}", f"{changed}You're all set for "
+                                                                f"{booked.spoken(self._zone_name)}. Would you like a "
+                                                                f"reminder the day before?")
 
     def request_callback(self, preferred_time: str = "", preferred_datetime_iso: str = "", reason: str = "",
                          keep_requested_time: bool = False) -> dict:
@@ -905,22 +999,32 @@ class CallToolkit:
                                   clinic=self._clinic)
         if result.allowed:
             self._save_callback(preferred_time, result.requested, result.resolved_by, reason)
-            return {"scheduled": True, "callback_time": _spoken(result.requested),
-                    "next": "Confirm this callback day and time to them, thank them, say goodbye, then call end_call."}
+            return self._speak({"scheduled": True, "callback_time": _spoken(result.requested),
+                                "next": "Confirm this callback day and time to them, thank them, say goodbye, then "
+                                        "call end_call."},
+                               "callback", f"We'll call you back on {_spoken(result.requested)}. Thanks, goodbye.",
+                               end=True)
         we_can_call = self._callback_hours.spoken()
         self._offered_callbacks = list(result.alternatives)       # the patient may simply say "yes, that one"
         if not keep_requested_time:
-            return {"scheduled": False, "outside_callback_hours": True,
-                    "requested_time": _spoken(result.requested), "we_can_call": we_can_call,
-                    "alternatives": [_spoken(moment) for moment in result.alternatives],
-                    "next": f"Do NOT confirm their time. Kindly explain that the clinic can only call back "
-                            f"{we_can_call}, and offer the alternatives. When they pick a time, call request_callback "
-                            f"again with it. If they still want their own time, call request_callback again with "
-                            f"the same words and keep_requested_time=true."}
+            alternatives = [_spoken(moment) for moment in result.alternatives]
+            offer = (f" I could call you on {' or '.join(alternatives)}." if alternatives else "")
+            answer = {"scheduled": False, "outside_callback_hours": True,
+                      "requested_time": _spoken(result.requested), "we_can_call": we_can_call,
+                      "alternatives": alternatives,
+                      "next": f"Do NOT confirm their time. Kindly explain that the clinic can only call back "
+                              f"{we_can_call}, and offer the alternatives. When they pick a time, call "
+                              f"request_callback again with it. If they still want their own time, call "
+                              f"request_callback again with the same words and keep_requested_time=true."}
+            return self._speak(answer, f"callback_hours:{_spoken(result.requested)}",
+                               f"I'm sorry, our team can only call back {we_can_call}.{offer} Which would suit you?")
         self._save_callback(preferred_time, result.requested, result.resolved_by, reason, outside_callback_hours=True)
-        return {"scheduled": False, "handed_to_care_team": True, "requested_time": _spoken(result.requested),
-                "next": "Tell them a member of the care team will contact them to arrange a call at that time. "
-                        "Thank them, say goodbye, then call end_call."}
+        return self._speak({"scheduled": False, "handed_to_care_team": True,
+                            "requested_time": _spoken(result.requested),
+                            "next": "Tell them a member of the care team will contact them to arrange a call at "
+                                    "that time. Thank them, say goodbye, then call end_call."},
+                           "callback_by_team", f"{self._messages.callback_arranged_by_team()} Thanks, goodbye.",
+                           end=True)
 
     def _backed_by_patient(self, words: str) -> bool:
         """The patient asked for this callback: their words are in the transcript, or they said yes to a time
@@ -955,8 +1059,11 @@ class CallToolkit:
                             "whether they want to keep it before recording a refusal."}
         self._record.disposition = Disposition.REFUSED
         self._record.do_not_contact = bool(do_not_contact)
-        return {"recorded": True, "next": "Acknowledge politely without trying to persuade them, say goodbye, "
-                                          "then call end_call."}
+        line = (OPT_OUT_GOODBYE if do_not_contact else
+                f"That's completely fine. If you change your mind, just call our care team at "
+                f"{self._care_team_phone}. Take care, goodbye.")
+        return self._speak({"recorded": True, "next": "Acknowledge politely without trying to persuade them, say "
+                                                      "goodbye, then call end_call."}, "refusal", line, end=True)
 
     # ------------------------------------------------------------------ hand-over and ending
     def escalate_to_human(self, reason: str, details: str = "", transfer_now: bool = False,
@@ -1000,12 +1107,20 @@ class CallToolkit:
             return {"recorded": True, "next": "The patient has been told to call the emergency number. Say nothing "
                                               "more."}
         if escalation_reason == EscalationReason.BARRIER_SUPPORT:
+            first = self._patient.first_name
             if self._record.appointment:          # they booked anyway: the barrier didn't stop them
-                return {"recorded": True, "next": "They are booked; just close the call warmly."}
+                return self._speak({"recorded": True, "next": "They are booked; just close the call warmly."},
+                                   "barrier_help_yes", f"Okay, someone from our team will call you to help with "
+                                                       f"that. Thanks so much, {first}. Take care, goodbye.",
+                                   end=True)
             self._record.disposition = Disposition.ESCALATED
-            return {"recorded": True, "next": "Tell them a care navigator from the team will call them to help with "
-                                              "this. Do not offer anything else. Thank them, say goodbye, then "
-                                              "call end_call."}
+            line = (ENGLISH_ONLY_GOODBYE if Barrier.LANGUAGE in self._record.barriers else
+                    f"I understand. A care navigator from our team will call you to help with that. Thanks so "
+                    f"much, {first}. Take care, goodbye.")
+            return self._speak({"recorded": True, "next": "Tell them a care navigator from the team will call them "
+                                                          "to help with this. Do not offer anything else. Thank "
+                                                          "them, say goodbye, then call end_call."},
+                               "navigator", line, end=True)
         self._record.disposition = Disposition.ESCALATED
         if escalation_reason == EscalationReason.MENTAL_HEALTH_CRISIS:
             # Always the crisis line and a person, whatever transfer_now says.
@@ -1016,7 +1131,82 @@ class CallToolkit:
             self.pending_control = CallControl.TRANSFER_TO_HUMAN
             self._transfer_line = self._messages.connecting_to_team()
             return {"recorded": True, "say": self._transfer_line}
-        return {"recorded": True, "next": "Follow the SAFETY RULES for this situation, then call end_call."}
+        result = {"recorded": True, "next": "Follow the SAFETY RULES for this situation, then call end_call."}
+        if escalation_reason == EscalationReason.UNRESOLVED_CONVERSATION:
+            return self._speak(result, "stuck", STUCK_GOODBYE, end=True)
+        return result
+
+    # ------------------------------------------------------------------ voice calls: the code's own lines
+    def _speak(self, result: dict, step: str, line: str, *, end: bool = False) -> dict:
+        """Voice call: the code says `line` itself (`say`). A question is asked once per call; `end`: the call
+        ends after the line. A chat leaves the wording to the model (its replies are filtered as text)."""
+        if not self._exact or (step in self._steps_said and not end):
+            return result
+        self._steps_said.add(step)
+        result["say"] = line
+        if end:
+            self.pending_control = self.pending_control or CallControl.HANG_UP
+        else:
+            self._last_step, self._last_step_line = step, line
+        return result
+
+    def _ending(self, result: dict) -> dict:
+        """Voice call: this result's line is the last of the call (with a goodbye)."""
+        if self._exact and result.get("say"):
+            if not _GOODBYE.search(result["say"]):
+                result["say"] = f"{result['say']} {self._thanks_goodbye()}"
+            self.pending_control = self.pending_control or CallControl.HANG_UP
+        return result
+
+    def _thanks_goodbye(self) -> str:
+        return f"Thanks so much, {self._patient.first_name}. Take care, goodbye."
+
+    def _ack(self) -> str:
+        ack = _ACKS[self._acks % len(_ACKS)]
+        self._acks += 1
+        return ack
+
+    def flow_gate(self, text: str) -> tuple[str, bool, str] | None:
+        """Voice call: the patient's answer to one of the code's yes/no questions, answered by the CODE
+        (line, end_call, note for the model), so the call always takes the right action:
+          "Would you like me to book it?"   yes -> the open days | busy, later -> when to call back
+          "...would you be able to make it?" yes -> the open days | no -> a care navigator (Worklist), goodbye
+          (booked) "...help with that too?"  yes -> a care navigator (Worklist), goodbye | no -> goodbye
+        Anything else (a question, "maybe", a refusal) is left to the model."""
+        step = self._last_step
+        if not self._exact or not self._record.identity_verified or self.pending_control:
+            return None
+        lowered = text.lower()
+        answer = yes_or_no(text)
+        if step == "barrier_help" and self._record.appointment:
+            if answer == "yes":
+                result = self.escalate_to_human("barrier_support", patient_words=text, details=", ".join(
+                    barrier.value for barrier in self._record.barriers) or "barrier")
+            elif answer == "no":
+                result = self._speak({}, "close", self._thanks_goodbye(), end=True)
+            else:
+                return None
+            return (result["say"], True, "The call is ending. Say nothing.") if result.get("say") else None
+        if step not in ("book", "barrier") or self._record.appointment:
+            return None
+        if step == "book" and _NOT_NOW.search(lowered):
+            self._steps_said.add("callback_question")
+            self._last_step, self._last_step_line = "callback_question", CALLBACK_QUESTION
+            return (CALLBACK_QUESTION, False,
+                    "When they name a day or time, call request_callback with their words and your best guess as "
+                    "preferred_datetime_iso.")
+        if answer == "yes":
+            offer = self.find_appointment_slots()
+            if not offer.get("say"):
+                return None
+            return offer["say"], self.pending_control is not None, offer.get("next", "")
+        if step == "barrier" and answer == "no":
+            details = ", ".join(barrier.value for barrier in self._record.barriers) or "barrier"
+            result = self.escalate_to_human("barrier_support", details=details, patient_words=text)
+            if not result.get("say"):
+                return None
+            return result["say"], True, "The call is ending. Say nothing."
+        return None
 
     def end_call(self) -> dict:
         if self.pending_control is None:

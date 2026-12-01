@@ -63,12 +63,15 @@ and both report a `CallProgress` that one `CallRecorder` writes to the database:
   `safety_monitor.py`, `greeting_gate.py` (busy, wrong number, voicemail before identity) and
   `call_conduct.py` (refuses DOB, "is this a scam", cancel/move visit, abuse). Both engines use
   these, so wording and outcomes match.
+- Voice calls (audio) go further: `CallToolkit(exact_lines=True)` has the code speak every tool's
+  line and end the call where the flow ends, `flow_gate` answers yes/no at the code's questions, and
+  the session holds each reply's audio until its transcript passes the filler/repeat checks.
 - `AGENT_ENGINE=auto|scripted|realtime` picks the Chat engine. The LLM agent runs on the chat
   model for the Chat (`AZURE_OPENAI_CHAT_DEPLOYMENT`, via the adapter
   `voice_agent/realtime/chat_completions.py`, which answers the session's realtime events from
   chat completions) and on the realtime model for Browser call (`AZURE_OPENAI_REALTIME_DEPLOYMENT`).
 - The scenario list (38 scenarios, fixed lines, outcome codes, and the test proving each) is
-  `backend/docs/agent-scenarios.md`; `backend/docs/agent-test-script.md` is the manual test script.
+  `backend/docs/agent-scenarios.md`; the manual walk-through is section 8 of `README.md`.
 
 **Channels** implement `telephony/contract.py` `MediaChannel`: `telephony/chat.py` (text) and
 `telephony/browser.py` (PCM16 24 kHz over the WebSocket in `api/routers/browser_call.py`). The
