@@ -3,6 +3,8 @@ import { request, requestFile, toQuery } from "./http";
 import type {
   CallPlan,
   CallType,
+  CampaignMode,
+  ScenarioInfo,
   PlannedCallKind,
   SlotState,
   CampaignSaved,
@@ -107,6 +109,7 @@ interface WireCampaign {
   max_attempts: number;
   daily_call_limit: number;
   status: CampaignStatus;
+  mode?: CampaignMode;
   gap_codes: string[];
   created_by: string;
   created_by_name: string | null;
@@ -162,6 +165,7 @@ interface WireMember {
   eligibility_status: "eligible" | "excluded";
   member_status: string;
   workflow_status: WorkflowStatus;
+  scenario?: string | null;
 }
 
 interface WirePatient {
@@ -419,6 +423,7 @@ function toCampaign(wire: WireCampaign): Campaign {
     maxAttempts: wire.max_attempts,
     dailyCallLimit: wire.daily_call_limit,
     status: wire.status,
+    mode: wire.mode ?? "normal",
     sendBackReason: wire.send_back_reason,
     createdBy: wire.created_by_name ?? wire.created_by,
     approvedBy: wire.approved_by_name,
@@ -436,6 +441,7 @@ function campaignBody(input: CampaignInput) {
     calling_window_end: input.callingWindowEnd,
     max_attempts: input.maxAttempts,
     daily_call_limit: input.dailyCallLimit,
+    ...(input.mode ? { mode: input.mode } : {}),
     // Left out of an edit that does not change the selection (the server keeps it).
     ...(input.patientIds !== undefined ? { patient_ids: input.patientIds } : {}),
   };
@@ -487,6 +493,7 @@ function toMember(wire: WireMember): CampaignMember {
     exclusionReason: excluded ? wire.member_status : null,
     memberStatus: wire.member_status,
     workflowStatus: wire.workflow_status,
+    scenario: wire.scenario ?? null,
   };
 }
 
@@ -990,6 +997,9 @@ export function createHttpApi(): ApiClient {
       (await request<WireMember[]>("GET", `/campaigns/${id(campaignId)}/members`)).map(toMember),
     setMemberWorkflow: async (memberId, status) =>
       toMember(await request<WireMember>("PATCH", `/campaign-members/${id(memberId)}`, { workflow_status: status })),
+    listScenarios: async () => await request<ScenarioInfo[]>("GET", "/campaign-scenarios"),
+    setMemberScenario: async (memberId, scenario) =>
+      toMember(await request<WireMember>("PATCH", `/campaign-members/${id(memberId)}`, { scenario })),
     getCampaignCapacity: async (campaignId) => {
       const wire = await request<WireCapacity>("GET", `/campaigns/${id(campaignId)}/capacity`);
       return {

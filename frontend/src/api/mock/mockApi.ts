@@ -23,6 +23,7 @@ import { PERMISSION_CATALOG, ROLE_DEFAULT_PERMISSIONS } from "../../lib/permissi
 import { createMockChat, type BaseMockApi } from "./mockChat";
 import { runMockCall } from "./mockCall";
 import { localToday, planCalls, type PlanInputCampaign } from "./mockCallPlan";
+import { MOCK_SCENARIOS, scenarioMix } from "./mockScenarios";
 import { buildMockCallsCsv, buildMockDashboard } from "./mockDashboard";
 import {
   CLINIC_FOR_SERVICE,
@@ -102,6 +103,19 @@ export function createMockApi(options: { latencyMs?: number } = {}): ApiClient {
   const findUser = (userId: string) => find(state.users, userId, "User");
   const findCampaign = (campaignId: string) => find(state.campaigns, campaignId, "Campaign");
   const findWorklistItem = (itemId: string) => find(state.worklist, itemId, "Worklist item");
+
+  /** As the backend: an automated campaign's eligible patients without a scenario get one from the mix. */
+  function assignScenarios(campaign: Campaign) {
+    if (campaign.mode !== "automated") return;
+    const members = (state.members[campaign.id] ?? [])
+      .filter((member) => member.status === "eligible")
+      .sort((a, b) => a.patientToken.localeCompare(b.patientToken));
+    const waiting = members.filter((member) => !member.scenario);
+    const picked = scenarioMix(waiting.length, members.length - waiting.length);
+    waiting.forEach((member, index) => {
+      member.scenario = picked[index] ?? "books";
+    });
+  }
 
   /** A campaign as the mock call planner needs it: its open, eligible patients not yet called. */
   function planInput(campaign: Campaign): PlanInputCampaign {
@@ -548,6 +562,7 @@ export function createMockApi(options: { latencyMs?: number } = {}): ApiClient {
         const { patientIds, ...fields } = input;
         const created: Campaign = {
           ...fields,
+          mode: input.mode ?? "normal",
           id: nextId("c"),
           status: "draft",
           sendBackReason: null,
@@ -580,6 +595,7 @@ export function createMockApi(options: { latencyMs?: number } = {}): ApiClient {
         existing.status = "running";
         existing.approvedBy = user.name;
         existing.sendBackReason = null;
+        assignScenarios(existing); // automated: each simulated patient's scenario
         audit(user.email, "campaign.approve", `campaign ${existing.id}`, existing.name);
         audit(user.email, "campaign.start", `campaign ${existing.id}`, existing.name);
         return existing;
@@ -650,6 +666,25 @@ export function createMockApi(options: { latencyMs?: number } = {}): ApiClient {
         currentUser();
         findCampaign(campaignId);
         return state.members[campaignId] ?? [];
+      }),
+
+    listScenarios: () =>
+      respond(() => {
+        currentUser();
+        return MOCK_SCENARIOS.map((info) => ({ ...info }));
+      }),
+
+    setMemberScenario: (memberId, scenario) =>
+      respond(() => {
+        const user = requirePlanner();
+        const { campaignId, member } = memberById(memberId);
+        const campaign = findCampaign(campaignId);
+        if (campaign.mode !== "automated") throw new ApiError(409, "Only an automated campaign's patients have scenarios");
+        if (campaign.status === "completed") throw new ApiError(409, "The campaign is completed");
+        if (!MOCK_SCENARIOS.some((info) => info.scenario === scenario)) throw new ApiError(422, "There is no such scenario");
+        member.scenario = scenario;
+        audit(user.email, "campaign_member.scenario", `campaign_member ${memberId}`, scenario);
+        return member;
       }),
 
     setMemberWorkflow: (memberId, status) =>

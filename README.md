@@ -120,6 +120,27 @@ Coordinators and the Admin can add patients and care gaps.
     again). Patients and slots stay; it's logged as `campaign.delete`. Not while one of its calls is
     in progress.
 
+### Automated campaigns (simulation)
+On the campaign form, **How the calls are made** is **Normal** (as above) or **Automated
+(simulation)**. An automated campaign runs on its own once it is running:
+- At each planned time (the Agent call plan's slot, a callback's time, a retry after the retry
+  spacing) the calling job's agent-calls run makes the call. Instead of the dialer, the **LLM
+  agent** (the same agent, prompt, tools and safety checks as the Chat, on the chat model) talks to
+  a **simulated patient** played by a chat model (`SIMULATED_PATIENT_DEPLOYMENT`, default the chat
+  deployment, e.g. gpt-4.1-mini). The simulated patient knows the patient's name, date of birth and
+  ZIP code, and follows its **scenario**.
+- Scenarios: books a visit; callback, then books; no answer, then books; never answers; clinical
+  question; transport barrier; cost barrier; wants a person; stop calling me; politely declines;
+  already done; wrong number; wrong date of birth; won't give a date of birth; emergency; mental
+  health crisis. When the campaign starts every patient gets one, in a weighted mix spread so even
+  a small campaign gets a variety (patients added later continue the mix). The **Scenario** column on
+  the campaign page shows each one, and coordinators can change it.
+- Everything is saved like a chat (channel `automated`): conversations, outcomes, Worklist items,
+  callbacks, appointments, the Admin email. Callbacks are made at their booked time and retries
+  follow the retry spacing, so a "callback, then books" patient books on the second call.
+- It needs the scheduler running (`python -m app.jobs schedule`) and an Azure chat model; without
+  one no automated call is made (logged), and the patient is planned again later.
+
 ### Chat (Campaign Coordinator, Admin; Worklist staff from their item)
 You type as the patient; the agent answers exactly as on a phone call, and everything is saved
 (conversation, outcomes, Worklist items, appointments).
@@ -308,6 +329,7 @@ Main settings in `backend/.env` (`.env.example` lists and explains all of them):
 | `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY` | The Azure OpenAI resource for both agents |
 | `AZURE_OPENAI_CHAT_DEPLOYMENT` | The Chat's model (default `gpt-4.1-mini`) |
 | `AZURE_OPENAI_REALTIME_DEPLOYMENT` | The Browser call's voice model (e.g. `gpt-realtime-mini`) |
+| `SIMULATED_PATIENT_DEPLOYMENT` | Automated campaigns: the chat model playing the simulated patient (empty: the chat deployment) |
 | `REALTIME_VOICE`, `REALTIME_TURN_DETECTION`, `REALTIME_VAD_EAGERNESS`, … | How the realtime agent listens and speaks |
 | `MAX_CALL_SECONDS`, `CALL_WARNING_SECONDS` | The time limit and warning (600 and 420) |
 | `DAILY_CALLS_AT`, `NIGHTLY_CLOSURE_AT` | When the scheduled jobs run |

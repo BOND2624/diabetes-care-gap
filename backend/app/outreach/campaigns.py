@@ -12,8 +12,9 @@ from app.access.models import AuditEvent
 from app.access.system_settings import list_settings
 from app.core.database import stamp, utc_now
 from app.core.errors import ApiError, not_found
-from app.outreach.enums import CampaignStatus, EligibilityStatus, WorkflowStatus
+from app.outreach.enums import CampaignMode, CampaignStatus, EligibilityStatus, WorkflowStatus
 from app.outreach.models import Campaign, CampaignCareGap, CampaignMember, CareGapType
+from app.outreach.scenarios import assign_scenarios
 
 NEXT_STATUS = {
     CampaignStatus.DRAFT: CampaignStatus.SUBMITTED,
@@ -79,9 +80,11 @@ def create_campaign(
     max_attempts: int | None = None,
     daily_call_limit: int | None = None,
     description: str = "",
+    mode: CampaignMode = CampaignMode.NORMAL,
 ) -> Campaign:
     defaults = list_settings(db)
     campaign = Campaign(
+        mode=mode,
         campaign_name=campaign_name,
         description=description.strip(),
         start_date=start_date,
@@ -159,6 +162,8 @@ def change_status(db: Session, actor_id: str, campaign_id: str, target: Campaign
     campaign.status = target
     stamp(campaign, actor_id)
     log_audit(db, actor_id, ACTION_NAMES[target], "campaign", campaign_id)
+    if target is CampaignStatus.RUNNING:
+        assign_scenarios(db, actor_id, campaign)  # automated: each simulated patient's scenario
     return campaign
 
 
@@ -195,6 +200,7 @@ def approve_and_start(db: Session, actor_id: str, campaign_id: str) -> Campaign:
     stamp(campaign, actor_id)
     log_audit(db, actor_id, "campaign.approve", "campaign", campaign_id)
     log_audit(db, actor_id, "campaign.start", "campaign", campaign_id)
+    assign_scenarios(db, actor_id, campaign)  # automated: each simulated patient's scenario
     return campaign
 
 

@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     # The Chat's model (text): a chat-completions deployment, e.g. gpt-4.1-mini. Empty: the Chat
     # uses the realtime deployment in text mode instead.
     azure_openai_chat_deployment: str = "gpt-4.1-mini"
+    # Automated campaigns: the deployment that plays the simulated patient (empty: the chat one).
+    simulated_patient_deployment: str = ""
     # The Browser call's model (speech to speech), e.g. a gpt-realtime-mini deployment.
     azure_openai_realtime_deployment: str = ""
     azure_openai_realtime_url: str = ""  # optional full wss:// URL instead of endpoint + deployment

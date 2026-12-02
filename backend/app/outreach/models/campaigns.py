@@ -6,7 +6,7 @@ from sqlalchemy import Date, ForeignKey, Integer, String, Time, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import AuditColumns, Base, enum_column, new_id
-from app.outreach.enums import CampaignStatus, EligibilityStatus, WorkflowStatus
+from app.outreach.enums import CampaignMode, CampaignStatus, EligibilityStatus, WorkflowStatus
 
 
 class Campaign(AuditColumns, Base):
@@ -24,6 +24,11 @@ class Campaign(AuditColumns, Base):
     daily_call_limit: Mapped[int] = mapped_column(Integer)
     status: Mapped[CampaignStatus] = mapped_column(
         enum_column(CampaignStatus), default=CampaignStatus.DRAFT
+    )
+    # Automated: at each planned time the agent talks to a simulated patient (a chat model playing
+    # the patient's scenario), so a whole campaign runs on its own. Normal: calls as usual.
+    mode: Mapped[CampaignMode] = mapped_column(
+        enum_column(CampaignMode), default=CampaignMode.NORMAL, server_default="normal"
     )
     created_by: Mapped[str] = mapped_column(ForeignKey("app_users.user_id"))
     approved_by: Mapped[str | None] = mapped_column(ForeignKey("app_users.user_id"))
@@ -51,3 +56,5 @@ class CampaignMember(AuditColumns, Base):
     workflow_status: Mapped[WorkflowStatus] = mapped_column(
         enum_column(WorkflowStatus), default=WorkflowStatus.OPEN
     )
+    # Automated campaigns only: what the simulated patient does (app.conversation.simulation).
+    scenario: Mapped[str | None] = mapped_column(String(40))

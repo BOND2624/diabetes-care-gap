@@ -40,6 +40,11 @@ class CampaignStatus(StrEnum):
     COMPLETED = "completed"
 
 
+class CampaignMode(StrEnum):
+    NORMAL = "normal"  # calls as usual: the calling job, or a person in Chat / Browser call
+    AUTOMATED = "automated"  # the agent talks to a simulated patient at each planned time
+
+
 class EligibilityStatus(StrEnum):
     ELIGIBLE = "eligible"
     EXCLUDED = "excluded"

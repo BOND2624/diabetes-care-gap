@@ -37,10 +37,13 @@ export function AgentCallPlan({
   campaignId,
   preview,
   version = 0,
+  note,
 }: {
   campaignId?: string;
   preview?: CallPlanPreviewInput | null;
   version?: number;
+  /** A line above the plan, e.g. that only the patients the free slots allow are planned. */
+  note?: string;
 }) {
   const api = useApi();
   const previewKey = preview ? JSON.stringify(preview) : "";
@@ -91,6 +94,7 @@ export function AgentCallPlan({
         The voice agent makes one call per 10-minute slot and shares its day with the other running campaigns. Each
         row is a day, each cell a slot.
       </p>
+      {note && <p className="plan-note">{note}</p>}
       {body}
     </section>
   );

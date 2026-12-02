@@ -20,7 +20,7 @@ from app.core.database import utc_now
 from app.outreach import calls
 from app.outreach.call_gates import campaign_block_reason, member_block_reason
 from app.outreach.campaigns import get_gap_codes
-from app.outreach.enums import CallResult, CareGapStatus, OutcomeStatus
+from app.outreach.enums import CallResult, CampaignMode, CareGapStatus, OutcomeStatus
 from app.outreach.job_queue import JobQueue, OutreachJob
 from app.outreach.models import (
     Campaign,
@@ -155,6 +155,12 @@ def process_job(
     gap = _target_gap(db, campaign.campaign_id, member.patient_id)
     if patient is None or gap is None:
         return None
+
+    if campaign.mode is CampaignMode.AUTOMATED:
+        # The agent talks to a simulated patient instead of dialing (app.conversation.simulation).
+        from app.conversation.simulation import run_automated_call
+
+        return run_automated_call(db, member, patient)
 
     attempt = calls.create_attempt(db, None, member.campaign_member_id)
     result = CallResult((dialer or get_dialer()).start_call(attempt.attempt_id))

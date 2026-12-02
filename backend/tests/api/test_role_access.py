@@ -46,6 +46,7 @@ ROLE_RULES = [
     ("GET", "/campaigns/x/capacity", ANY),
     ("GET", "/campaigns/x/call-plan", ANY),
     ("DELETE", "/campaigns/x", ADMIN),
+    ("GET", "/campaign-scenarios", ANY),
     ("GET", "/campaign-call-plan", ANY),
     ("POST", "/campaigns/x/add-slots", ADMIN),
     ("GET", "/appointment-slots/availability", ANY),

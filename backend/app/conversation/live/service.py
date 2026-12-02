@@ -87,6 +87,10 @@ def use_engine_factory(factory: EngineFactory | None) -> None:
     _engine_factory = factory
 
 
+def has_engine_factory() -> bool:
+    return _engine_factory is not None
+
+
 @dataclass
 class LiveCall:
     context: LiveCallContext

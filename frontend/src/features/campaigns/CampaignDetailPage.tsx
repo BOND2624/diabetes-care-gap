@@ -9,6 +9,7 @@ import type {
   CampaignSaved,
   EligiblePatient,
   RejectedPatient,
+  ScenarioInfo,
   ServiceCapacity,
 } from "../../api/types";
 import { AsyncView } from "../../components/AsyncView";
@@ -150,6 +151,13 @@ function CampaignView({
       )}
       {decision.panel}
       {/* No Actions card (removed on review): only Edit, Approve and Reject, beside the status. */}
+      {campaign.mode === "automated" && (
+        <Banner variant="info">
+          Automated campaign: once it runs, at each planned time the agent talks on its own to a simulated patient
+          played by an AI model, following that patient's scenario (see Patients below). The calls, outcomes,
+          callbacks, Worklist items and visits are saved like any other.
+        </Banner>
+      )}
       <section className="card" aria-label="Campaign details">
         <h2>Campaign details</h2>
         {campaign.description && <p className="campaign-description">{campaign.description}</p>}
@@ -167,6 +175,10 @@ function CampaignView({
           <div>
             <dt>Maximum calls per patient</dt>
             <dd>{campaign.maxAttempts}</dd>
+          </div>
+          <div>
+            <dt>Calls</dt>
+            <dd>{campaign.mode === "automated" ? "Automated (simulated patients)" : "Normal"}</dd>
           </div>
           <div>
             <dt>Created by</dt>
@@ -932,6 +944,17 @@ function MembersSection({
   const canRemove = can(user.role, "approveCampaigns") && campaign.status === "running";
   const [confirming, setConfirming] = useState<string | null>(null);
   const showActions = canPause || canRemove;
+  const automated = campaign.mode === "automated";
+  const loadScenarios = useCallback(
+    () => (automated ? api.listScenarios() : Promise.resolve([] as ScenarioInfo[])),
+    [api, automated],
+  );
+  const scenarios = useAsync(loadScenarios).state;
+  const scenarioList = scenarios.status === "success" ? scenarios.data : [];
+
+  async function changeScenario(member: CampaignMember, scenario: string) {
+    if (await run(() => api.setMemberScenario(member.id, scenario))) onChanged();
+  }
 
   async function toggle(member: CampaignMember) {
     const next = member.workflowStatus === "open" ? "paused" : "open";
@@ -971,6 +994,7 @@ function MembersSection({
                   <th scope="col">{tab === "eligible" ? "Outreach status" : "Reason"}</th>
                   {tab === "eligible" && <th scope="col">Schedule</th>}
                   {tab === "eligible" && <th scope="col">Workflow</th>}
+                  {automated && <th scope="col">Scenario</th>}
                   {tab === "eligible" && showActions && <th scope="col">Actions</th>}
                 </tr>
               </thead>
@@ -1004,6 +1028,32 @@ function MembersSection({
                     {tab === "eligible" && (
                       <td>
                         <StatusBadge value={member.workflowStatus} />
+                      </td>
+                    )}
+                    {automated && (
+                      <td>
+                        {canPause && scenarioList.length > 0 ? (
+                          <select
+                            className="scenario-select"
+                            aria-label={`Scenario for ${member.patientToken}`}
+                            value={member.scenario ?? ""}
+                            disabled={pending}
+                            title={scenarioList.find((s) => s.scenario === member.scenario)?.description}
+                            onChange={(e) => void changeScenario(member, e.target.value)}
+                          >
+                            {!member.scenario && <option value="">Given when it starts</option>}
+                            {scenarioList.map((info) => (
+                              <option key={info.scenario} value={info.scenario}>
+                                {info.label}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className={member.scenario ? "" : "muted"}>
+                            {scenarioList.find((s) => s.scenario === member.scenario)?.label ??
+                              (member.scenario ? humanize(member.scenario) : "Given when it starts")}
+                          </span>
+                        )}
                       </td>
                     )}
                     {tab === "eligible" && showActions && (

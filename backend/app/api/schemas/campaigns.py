@@ -3,7 +3,7 @@ from datetime import date, datetime, time
 from pydantic import BaseModel, Field
 
 from app.api.schemas.common import OrmModel
-from app.outreach.enums import CampaignStatus, EligibilityStatus, WorkflowStatus
+from app.outreach.enums import CampaignMode, CampaignStatus, EligibilityStatus, WorkflowStatus
 
 
 class CampaignOut(BaseModel):
@@ -17,6 +17,8 @@ class CampaignOut(BaseModel):
     max_attempts: int
     daily_call_limit: int
     status: CampaignStatus
+    # normal: calls as usual; automated: the agent talks to simulated patients on its own
+    mode: CampaignMode = CampaignMode.NORMAL
     created_by: str
     approved_by: str | None
     gap_codes: list[str]
@@ -40,6 +42,7 @@ class CampaignCreate(BaseModel):
     calling_window_end: time | None = None
     max_attempts: int | None = Field(default=None, ge=1)
     daily_call_limit: int | None = Field(default=None, ge=1)
+    mode: CampaignMode = CampaignMode.NORMAL
     # The eligible patients ticked on the form (MRNs). At least one is required; each is
     # checked again on the server.
     patient_ids: list[str] = Field(default_factory=list)
@@ -55,6 +58,7 @@ class CampaignUpdate(BaseModel):
     calling_window_end: time | None = None
     max_attempts: int | None = Field(default=None, ge=1)
     daily_call_limit: int | None = Field(default=None, ge=1)
+    mode: CampaignMode | None = None
     # The new selection. Leave it out to keep the patients already chosen (required when the
     # care gap changes, since the old choice was for another care gap).
     patient_ids: list[str] | None = None
@@ -100,10 +104,21 @@ class MemberOut(OrmModel):
     eligibility_status: EligibilityStatus
     member_status: str
     workflow_status: WorkflowStatus
+    scenario: str | None = None  # automated campaigns: what the simulated patient does
 
 
 class MemberUpdate(BaseModel):
-    workflow_status: WorkflowStatus
+    """Pause or resume calls, or (automated campaigns) change the simulated patient's scenario."""
+
+    workflow_status: WorkflowStatus | None = None
+    scenario: str | None = None
+
+
+class ScenarioOut(BaseModel):
+    scenario: str
+    label: str
+    description: str
+    weight: float
 
 
 class ServiceCapacityOut(BaseModel):

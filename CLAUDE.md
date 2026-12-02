@@ -47,6 +47,11 @@ backend). `backend/.env` and `frontend/.env.local` hold real keys and are git-ig
   (`agent_calendar.py`), and the agent call planner (`call_planner.py`, rules and scenarios in
   `backend/docs/agent-call-planner.md`): it shares the slots between running campaigns and is
   worked out from saved state on every read (no table), so every change is in the next plan.
+  Campaigns have a `mode`: an **automated** campaign's calls (still made by the jobs, at the
+  planner's slots) are the LLM agent talking to a simulated patient: `outreach/scenarios.py` (the
+  scenarios and their mix, `campaign_members.scenario`) and `conversation/simulation.py` (the
+  patient played by a chat model, driving `live.service` like the Chat; hooked in `worker.py`).
+  Tests plug in `simulation.use_patient_model` and a fake agent; never run it on a real model.
 - `domains/diabetes_care_gaps/` is the domain pack (rules, approved scripts, seed data), loaded via
   `DOMAIN_PACK` / `outreach/pack.py`. Shared packages must never import `app.domains`
   (`tests/architecture/test_boundaries.py`). `test_design.py` pins the exact table list: a new table

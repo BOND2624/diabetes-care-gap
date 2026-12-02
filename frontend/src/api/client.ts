@@ -3,6 +3,7 @@ import type {
   AgentDaySchedule,
   CallPlan,
   CallPlanPreviewInput,
+  ScenarioInfo,
   CampaignSaved,
   WorklistAlerts,
   AppRole,
@@ -94,6 +95,10 @@ export interface ApiClient {
   updateCampaign(campaignId: string, input: CampaignInput): Promise<CampaignSaved>;
   listCampaignMembers(campaignId: string): Promise<CampaignMember[]>;
   setMemberWorkflow(memberId: string, status: WorkflowStatus): Promise<CampaignMember>;
+  /** What a simulated patient can do in an automated campaign. */
+  listScenarios(): Promise<ScenarioInfo[]>;
+  /** Automated campaigns: changes one simulated patient's scenario. */
+  setMemberScenario(memberId: string, scenario: string): Promise<CampaignMember>;
   /** Eligible patients against free slots within the campaign's dates. */
   getCampaignCapacity(campaignId: string): Promise<CampaignCapacity>;
   /** How the agent call planner shares the agent's call slots with this campaign, day by day. */

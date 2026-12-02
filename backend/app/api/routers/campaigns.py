@@ -35,6 +35,7 @@ from app.api.schemas.campaigns import (
     RemoveMembersResult,
     ReopenRequest,
     RunBatchResult,
+    ScenarioOut,
     SelectionRequest,
     SendBackRequest,
     ServiceCapacityOut,
@@ -43,7 +44,7 @@ from app.api.schemas.common import Page
 from app.conversation.worker import drain_queue
 from app.core.database import utc_now
 from app.core.errors import ApiError
-from app.outreach import campaigns, clean
+from app.outreach import campaigns, clean, scenarios
 from app.outreach.batches import queue_batch
 from app.outreach.call_planner import PREVIEW_ID, PlanCampaign, campaign_plan, preview_plan
 from app.outreach.eligibility import (
@@ -188,6 +189,7 @@ def _present(db: Session, campaign: Campaign) -> CampaignOut:
         max_attempts=campaign.max_attempts,
         daily_call_limit=campaign.daily_call_limit,
         status=campaign.status,
+        mode=campaign.mode,
         created_by=campaign.created_by,
         approved_by=campaign.approved_by,
         gap_codes=campaigns.get_gap_codes(db, campaign.campaign_id),
@@ -453,8 +455,26 @@ def list_members(campaign_id: str, db: DbSession, _: CanViewCampaigns) -> list[M
 def update_member(
     member_id: str, body: MemberUpdate, db: DbSession, principal: CanRunCampaigns
 ) -> MemberOut:
-    member = campaigns.set_member_workflow(db, principal.user_id, member_id, body.workflow_status)
+    if body.workflow_status is None and body.scenario is None:
+        raise ApiError(422, "nothing_to_change", "Send a workflow status or a scenario")
+    member = None
+    if body.scenario is not None:
+        member = scenarios.set_scenario(db, principal.user_id, member_id, body.scenario)
+    if body.workflow_status is not None:
+        member = campaigns.set_member_workflow(
+            db, principal.user_id, member_id, body.workflow_status
+        )
     return MemberOut.model_validate(member)
+
+
+@router.get("/campaign-scenarios")
+def list_scenarios(_: CanViewCampaigns) -> list[ScenarioOut]:
+    """What a simulated patient can do in an automated campaign, with the mix's weights."""
+    return [
+        ScenarioOut(scenario=info.scenario.value, label=info.label,
+                    description=info.description, weight=info.weight)
+        for info in scenarios.CATALOGUE
+    ]
 
 
 @router.post("/campaigns/{campaign_id}/run-batch")

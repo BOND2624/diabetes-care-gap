@@ -11,6 +11,7 @@ export interface CampaignFormValues {
   callingWindowEnd: string;
   maxAttempts: string;
   dailyCallLimit: string;
+  mode: string; // "normal" or "automated"
 }
 
 export type CampaignFormErrors = Partial<Record<keyof CampaignFormValues, string>>;
@@ -31,6 +32,7 @@ export const EMPTY_CAMPAIGN: CampaignFormValues = {
   callingWindowEnd: "19:00",
   maxAttempts: "3",
   dailyCallLimit: "100",
+  mode: "normal",
 };
 
 /** A new campaign starts from the Admin's Settings; the coordinator can change any value. */
@@ -55,6 +57,7 @@ export function valuesFromCampaign(campaign: Campaign): CampaignFormValues {
     callingWindowEnd: campaign.callingWindowEnd,
     maxAttempts: String(campaign.maxAttempts),
     dailyCallLimit: String(campaign.dailyCallLimit),
+    mode: campaign.mode ?? "normal",
   };
 }
 
@@ -120,5 +123,6 @@ export function toCampaignInput(values: CampaignFormValues): CampaignInput {
     callingWindowEnd: values.callingWindowEnd,
     maxAttempts: Number(values.maxAttempts),
     dailyCallLimit: Number(values.dailyCallLimit),
+    mode: values.mode === "automated" ? "automated" : "normal",
   };
 }

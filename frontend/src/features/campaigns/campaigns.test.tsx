@@ -284,6 +284,12 @@ describe("Campaigns screens", () => {
     await vi.waitFor(() =>
       expect(preview).toHaveTextContent(/\d+ selected patients, 5 slots: only the first 5 will be added and the other \d+ will not/),
     );
+    // The agent call plan is for the 5 who will be added, not for everyone ticked.
+    const plan = screen.getByRole("region", { name: "Agent call plan" });
+    await vi.waitFor(() =>
+      expect(plan).toHaveTextContent(/Planned for the 5 patients the free appointment slots allow, of the \d+ ticked/),
+    );
+    await vi.waitFor(() => expect(within(plan).getByText("Patients still to call").nextSibling).toHaveTextContent("5"));
   });
 
   it("puts Add Patients on the right of the patients tab, not in the page header", async () => {

@@ -186,6 +186,7 @@ function campaign(overrides: Partial<Campaign> & Pick<Campaign, "id" | "name" | 
     callingWindowEnd: "17:00",
     maxAttempts: 3,
     dailyCallLimit: 200,
+    mode: "normal",
     sendBackReason: null,
     createdBy: "Paula Planner",
     approvedBy: null,

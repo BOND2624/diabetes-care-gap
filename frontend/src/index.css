@@ -1260,3 +1260,14 @@ button.plan-row-label:hover { background: var(--slate-100); }
 .call-patient { display: grid; grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr)); gap: 0.4rem 0.75rem; margin: 0; padding: 0.6rem 0.75rem; background: var(--slate-50); border: 1px solid var(--border); border-radius: var(--radius); }
 .call-patient dt { font-size: 0.72rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
 .call-patient dd { margin: 0.1rem 0 0; font-weight: 600; color: var(--slate-900); }
+
+/* ---------- Campaign mode (form) and simulated patients' scenarios ---------- */
+.mode-choice { display: grid; gap: 0.5rem; margin-top: 1rem; }
+.mode-choice legend { font-weight: 600; font-size: 0.9rem; color: var(--slate-800); padding: 0 0.25rem; }
+.mode-option { display: flex; gap: 0.6rem; align-items: flex-start; padding: 0.55rem 0.65rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); cursor: pointer; }
+.mode-option:has(input:checked) { border-color: var(--blue-200); background: var(--blue-50); }
+.mode-option input { margin-top: 0.2rem; accent-color: var(--primary); }
+.mode-option > span { display: grid; gap: 0.15rem; }
+.mode-option .muted { margin: 0; font-size: 0.82rem; }
+.scenario-select { min-width: 11rem; padding: 0.25rem 0.4rem; font-size: 0.82rem; }
+.plan-note { font-size: 0.85rem; color: var(--blue-800); background: var(--blue-50); border: 1px solid var(--blue-100); border-radius: var(--radius); padding: 0.45rem 0.65rem; margin: 0 0 0.75rem; }

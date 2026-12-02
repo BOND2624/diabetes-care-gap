@@ -101,18 +101,8 @@ function callPlanPreview(
   };
 }
 
-function SlotPreview({
-  startDate,
-  endDate,
-  careGapCodes,
-  eligibleCount,
-}: {
-  startDate: string;
-  endDate: string;
-  careGapCodes: string[];
-  /** Patients selected for the campaign; undefined while the list loads. */
-  eligibleCount: number | undefined;
-}) {
+/** The free appointment slots for the care gap in the dates (null until both are chosen). */
+function useSlotAvailability(startDate: string, endDate: string, careGapCodes: string[]) {
   const api = useApi();
   const datesSet = Boolean(startDate && endDate && startDate <= endDate);
   const ready = datesSet && careGapCodes.length > 0;
@@ -121,7 +111,35 @@ function SlotPreview({
     () => (ready ? api.countFreeSlots(startDate, endDate, codes.split(",")) : Promise.resolve(null)),
     [api, ready, startDate, endDate, codes],
   );
-  const { state } = useAsync(load);
+  return { datesSet, ready, state: useAsync(load).state };
+}
+
+/**
+ * How many of the ticked patients the campaign will really call: as when it is saved, only the
+ * first ones up to the free appointment slots. Undefined while that is not known yet.
+ */
+function patientsTaken(
+  ticked: number,
+  slots: ReturnType<typeof useSlotAvailability>,
+): number | undefined {
+  if (!slots.ready || slots.state.status === "error") return ticked;
+  if (slots.state.status !== "success" || !slots.state.data) return undefined;
+  return Math.min(ticked, slots.state.data.available);
+}
+
+function SlotPreview({
+  startDate,
+  endDate,
+  eligibleCount,
+  slots,
+}: {
+  startDate: string;
+  endDate: string;
+  /** Patients selected for the campaign; undefined while the list loads. */
+  eligibleCount: number | undefined;
+  slots: ReturnType<typeof useSlotAvailability>;
+}) {
+  const { datesSet, ready, state } = slots;
 
   let body;
   if (!datesSet) {
@@ -411,6 +429,7 @@ function CampaignForm({ options, campaign, defaults }: CampaignFormProps) {
   // the patients it already calls; otherwise (a new campaign, or a new care gap) every patient
   // who can be ticked is ticked, and the user unticks the ones not to call.
   const [picked, setPicked] = useState<Set<string> | null>(null);
+  const slots = useSlotAvailability(values.startDate, values.endDate, values.careGapCodes);
   const [gapChanged, setGapChanged] = useState(false);
   const selected = useMemo(() => {
     if (picked) return picked;
@@ -419,6 +438,7 @@ function CampaignForm({ options, campaign, defaults }: CampaignFormProps) {
     const ticked = members.length > 0 ? members : rows.filter((row) => row.eligible && row.selectable);
     return new Set(ticked.map((row) => row.patientToken));
   }, [picked, eligible, campaign, gapChanged]);
+  const taken = patientsTaken(selected.size, slots);
 
   function changeSelection(next: Set<string>) {
     setPicked(next);
@@ -578,14 +598,58 @@ function CampaignForm({ options, campaign, defaults }: CampaignFormProps) {
             )}
           </FormField>
         </div>
+        <fieldset className="mode-choice">
+          <legend>How the calls are made</legend>
+          <label className="mode-option" aria-label="Normal">
+            <input
+              type="radio"
+              name="mode"
+              value="normal"
+              checked={values.mode !== "automated"}
+              onChange={() => update("mode", "normal")}
+            />
+            <span>
+              <strong>Normal</strong>
+              <span className="muted">
+                The agent calls the patients at their planned times, and people can talk to them in Chat or Browser
+                call.
+              </span>
+            </span>
+          </label>
+          <label className="mode-option" aria-label="Automated (simulation)">
+            <input
+              type="radio"
+              name="mode"
+              value="automated"
+              checked={values.mode === "automated"}
+              onChange={() => update("mode", "automated")}
+            />
+            <span>
+              <strong>Automated (simulation)</strong>
+              <span className="muted">
+                Once it runs, at each planned time the agent talks on its own to a simulated patient played by an AI
+                model. Each patient gets a scenario (books a visit, asks for a callback, doesn't answer, a clinical
+                question, a barrier, asks for a person, …) that you can change on the campaign page.
+              </span>
+            </span>
+          </label>
+        </fieldset>
         <SlotPreview
           startDate={values.startDate}
           endDate={values.endDate}
-          careGapCodes={values.careGapCodes}
           eligibleCount={eligible.status === "success" ? selected.size : undefined}
+          slots={slots}
         />
       </div>
-      <AgentCallPlan preview={callPlanPreview(values, selected.size, campaign?.id)} />
+      <AgentCallPlan
+        preview={taken === undefined ? null : callPlanPreview(values, taken, campaign?.id)}
+        note={
+          taken !== undefined && taken < selected.size
+            ? `Planned for the ${taken} ${taken === 1 ? "patient" : "patients"} the free appointment slots allow, ` +
+              `of the ${selected.size} ticked: only they are added when the campaign is saved.`
+            : undefined
+        }
+      />
 
       <EligiblePatients
         careGapCode={careGapCode}

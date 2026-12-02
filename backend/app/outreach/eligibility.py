@@ -36,6 +36,7 @@ from app.outreach.models import (
     WorklistItem,
 )
 from app.outreach.pack import PackRules
+from app.outreach.scenarios import assign_scenarios
 
 ACTIVE_APPOINTMENT = (AppointmentStatus.PENDING, AppointmentStatus.BOOKED)
 # Campaigns that are calling (or about to): a patient in one of them for a care gap is "already
@@ -390,6 +391,8 @@ def add_members(
         member.workflow_status = WorkflowStatus.OPEN
         stamp(member, actor_id)
     result = SelectionResult(selected=len(new), rejected=rejected)
+    db.flush()
+    assign_scenarios(db, actor_id, campaign)  # an automated campaign's new patients get theirs
     log_audit(
         db,
         actor_id,

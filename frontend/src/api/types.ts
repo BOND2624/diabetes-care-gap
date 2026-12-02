@@ -24,6 +24,17 @@ export type OutcomeStatus = (typeof OUTCOME_STATUSES)[number];
 export const CAMPAIGN_STATUSES = ["draft", "submitted", "approved", "running", "completed"] as const;
 export type CampaignStatus = (typeof CAMPAIGN_STATUSES)[number];
 
+/** normal: calls as usual; automated: the agent talks to simulated patients on its own. */
+export type CampaignMode = "normal" | "automated";
+
+/** What a simulated patient does in an automated campaign (books, asks for a callback, ...). */
+export interface ScenarioInfo {
+  scenario: string;
+  label: string;
+  description: string;
+  weight: number; // share of patients in the mix
+}
+
 export const WORKLIST_TYPES = ["callback", "escalation", "follow_up"] as const;
 export type WorklistType = (typeof WORKLIST_TYPES)[number];
 /**
@@ -125,6 +136,8 @@ export interface CampaignInput {
   callingWindowEnd: string; // HH:mm
   maxAttempts: number;
   dailyCallLimit: number;
+  /** Automated: at each planned call the agent talks to a simulated patient. Default normal. */
+  mode?: CampaignMode;
   /**
    * The eligible patients ticked on the form (MRNs). At least one is needed to create a
    * campaign; leaving it out of an edit keeps the patients already chosen.
@@ -154,6 +167,7 @@ export interface AddPatientsResult {
 export interface Campaign extends CampaignInput {
   id: string;
   status: CampaignStatus;
+  mode: CampaignMode;
   /** Set while a draft that an Admin rejected (or sent back) has not been edited since. */
   sendBackReason: string | null;
   createdBy: string;
@@ -263,6 +277,8 @@ export interface CampaignMember {
   /** Latest outreach state for eligible members (not_contacted, appointment_scheduled, ...). */
   memberStatus: string;
   workflowStatus: WorkflowStatus;
+  /** Automated campaigns: the simulated patient's scenario (null until the campaign starts). */
+  scenario?: string | null;
 }
 
 /** Eligible patients against free appointment slots within the campaign's dates. */
